@@ -630,7 +630,7 @@ body {
   background: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  overflow: hidden;
+  overflow-x: auto;
 }
 
 .data-table {
@@ -642,7 +642,7 @@ body {
 
 .data-table th {
   background: rgba(15, 23, 42, 0.7);
-  padding: 1rem 1.25rem;
+  padding: 0.75rem 1rem;
   color: var(--text-secondary);
   font-weight: 700;
   border-bottom: 1px solid var(--border-color);
@@ -650,7 +650,7 @@ body {
 }
 
 .data-table td {
-  padding: 1rem 1.25rem;
+  padding: 0.75rem 1rem;
   border-bottom: 1px solid var(--border-color);
   color: var(--text-primary);
   vertical-align: middle;
@@ -845,3 +845,33 @@ textarea.form-control {
   .extra-info-content { grid-template-columns: 1fr; gap: 1rem; }
   .footer-container { grid-template-columns: 1fr; gap: 1.5rem; }
 }
+
+.badge-status-in_progress { background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.4); }
+.badge-status-sold { background: rgba(148, 163, 184, 0.2); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); }
+.badge-status-expired, .badge-status-closed { background: rgba(100, 116, 139, 0.2); color: #94a3b8; border: 1px solid rgba(100, 116, 139, 0.3); }
+.badge-rose { background: rgba(244, 63, 94, 0.2); color: #f43f5e; }
+.btn-amber { background: var(--accent-amber); color: #fff; }
+.btn-amber:hover { background: #d97706; }
+.alert-box { display: flex; align-items: center; gap: 0.6rem; padding: 0.75rem 1rem; border-radius: var(--radius-sm); font-size: 0.875rem; }
+.alert-error { background: rgba(244, 63, 94, 0.15); border: 1px solid rgba(244, 63, 94, 0.3); color: #fda4af; }
+
+.inline-detail-view {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: var(--shadow-lg);
+  margin-top: 1rem;
+}
+
+.table-badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm);
+    font-size: 0.775rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }

@@ -236,7 +236,6 @@ CREATE TABLE MatchSuggestions (
     CONSTRAINT CK_Match_Status CHECK (Status IN ('PENDING', 'CONFIRMED', 'REJECTED'))
 );
 GO
-select * from MatchSuggestions
 
 CREATE TABLE Notifications (
     NotificationID INT IDENTITY(1,1) PRIMARY KEY,
@@ -316,12 +315,13 @@ INSERT INTO Locations (LocationName, Building, Floor) VALUES
 (N'Tòa C', N'Tòa C', NULL);
 GO
 
+-- Mật khẩu mẫu của cả 5 tài khoản là 123456. Lần đăng nhập đầu tiên backend sẽ tự băm (scrypt) và ghi đè.
 INSERT INTO Users (RoleID, StudentCode, FullName, Email, Phone, PasswordHash, Department, ClassName) VALUES 
-(1, 'SV001', N'Nguyễn Văn An', 'an.nv@student.edu.vn', '0912345678', '$2a$12$e8Zb1...', N'Công nghệ thông tin', N'CNTT1-K62'),
-(1, 'SV002', N'Trần Thị Bích', 'bich.tt@student.edu.vn', '0923456789', '$2a$12$e8Zb1...', N'Kinh tế', N'KT2-K63'),
-(1, 'SV003', N'Lê Hoàng Cường', 'cuong.lh@student.edu.vn', '0934567890', '$2a$12$e8Zb1...', N'Ngoại ngữ', N'NNA1-K61'),
-(2, NULL, N'Phạm Văn Dũng', 'dung.pv@staff.edu.vn', '0945678901', '$2a$12$e8Zb1...', N'Phòng Quản lý KTX', NULL),
-(3, NULL, N'Vũ Thị Quản Trị', 'admin@edu.vn', '0956789012', '$2a$12$e8Zb1...', N'Phòng CNTT', NULL);
+(1, 'SV001', N'Nguyễn Văn An', 'an.nv@student.edu.vn', '0912345678', '123456', N'Công nghệ thông tin', N'CNTT1-K62'),
+(1, 'SV002', N'Trần Thị Bích', 'bich.tt@student.edu.vn', '0923456789', '123456', N'Kinh tế', N'KT2-K63'),
+(1, 'SV003', N'Lê Hoàng Cường', 'cuong.lh@student.edu.vn', '0934567890', '123456', N'Ngoại ngữ', N'NNA1-K61'),
+(2, NULL, N'Phạm Văn Dũng', 'dung.pv@staff.edu.vn', '0945678901', '123456', N'Phòng Quản lý KTX', NULL),
+(3, NULL, N'Vũ Thị Quản Trị', 'admin@edu.vn', '0956789012', '123456', N'Phòng CNTT', NULL);
 GO
 
 INSERT INTO StorageLocations (StorageName, LocationDescription, Capacity, CurrentQuantity, ResponsibleUserID) VALUES 
@@ -426,7 +426,7 @@ CREATE TABLE ClassifiedPosts (
     CONSTRAINT FK_ClassifiedPosts_Location FOREIGN KEY (LocationID) REFERENCES Locations(LocationID),
     CONSTRAINT FK_ClassifiedPosts_ApprovedBy FOREIGN KEY (ApprovedBy) REFERENCES Users(UserID),
     CONSTRAINT FK_ClassifiedPosts_AssignedUser FOREIGN KEY (AssignedToUserID) REFERENCES Users(UserID),
-    CONSTRAINT CK_ClassifiedPosts_Type CHECK (PostType IN ('SELL', 'BUY', 'RENT', 'ROOMMATE')),
+    CONSTRAINT CK_ClassifiedPosts_Type CHECK (PostType IN ('SELL', 'BUY', 'RENT', 'ROOMMATE', 'DELIVERY', 'SERVICES', 'HELP', 'FREE_GIVEAWAY')),
     CONSTRAINT CK_ClassifiedPosts_Status CHECK (Status IN ('PENDING', 'APPROVED', 'REJECTED', 'IN_PROGRESS', 'SOLD', 'EXPIRED', 'CLOSED'))
 );
 GO
@@ -460,36 +460,50 @@ GO
 ALTER TABLE Reports ADD CONSTRAINT FK_Reports_ClassifiedPost FOREIGN KEY (PostID) REFERENCES ClassifiedPosts(PostID);
 GO
 
+-- 6. Bảng tin nhắn giữa người dùng (chat)
+CREATE TABLE Messages (
+    MessageID INT IDENTITY(1,1) PRIMARY KEY,
+    SenderID INT NOT NULL,
+    ReceiverID INT NOT NULL,
+    Content NVARCHAR(MAX) NOT NULL,
+    IsRead BIT NOT NULL DEFAULT 0,
+    CreatedAt DATETIME2 NOT NULL DEFAULT SYSDATETIME(),
+    CONSTRAINT FK_Messages_Sender FOREIGN KEY (SenderID) REFERENCES Users(UserID),
+    CONSTRAINT FK_Messages_Receiver FOREIGN KEY (ReceiverID) REFERENCES Users(UserID)
+);
+GO
+
 
 -- =============================================
 -- DỮ LIỆU MẪU (SEED DATA) CHO MODULE RAO VẶT
 -- =============================================
 
--- Danh mục rao vặt
+-- Danh mục giao vặt
 INSERT INTO ClassifiedCategories (CategoryName, Description) VALUES
-(N'Đồ dùng học tập & Sách', N'Giáo trình cũ, tài liệu, bút thước, máy tính bỏ túi'),
-(N'Đồ điện tử & Phụ kiện', N'Laptop cũ, tai nghe, sạc dự phòng, chuột, bàn phím'),
-(N'Nội thất & Đồ dùng KTX', N'Quạt điện, đèn bàn, kệ sách mini, chiếu, chăn gối'),
-(N'Pass phòng & Tìm người ở ghép KTX', N'Tìm sinh viên ở ghép phòng KTX, chuyển nhượng hợp đồng phòng'),
-(N'Khác', N'Các vật dụng linh tinh khác trong trường');
+(N'Giao nhận đồ ăn / Nước uống', N'Nhờ mua hoặc ship cơm, trà sữa, đồ ăn vặt...'),
+(N'Chuyển phát tài liệu', N'Lấy hộ sách, tài liệu quán photo, bưu phẩm...'),
+(N'Đi chợ / Mua đồ hộ', N'Nhờ mua đồ tạp hóa, văn phòng phẩm...'),
+(N'Dịch vụ KTX', N'Giặt ủi, dọn phòng, bưng bê chuyển đồ...'),
+(N'Khác (Sự kiện, Điểm danh hộ)', N'Các công việc vặt khác...');
 GO
 
--- Bài đăng rao vặt mẫu (Có test trường hợp bài đang chạy và bài đã tự động EXPIRED do quá hạn đăng tải)
+-- Bài đăng giao vặt mẫu
 INSERT INTO ClassifiedPosts (UserID, ClassifiedCategoryID, LocationID, Title, Description, Price, PostType, PostExpiryDate, DeliveryDeadline, Status, ApprovedBy, ApprovedAt) VALUES 
-(1, 4, 5, N'Pass giường tầng KTX tòa C phòng 402', N'Do chuyển trọ ngoài nên mình cần pass lại suất giường tầng ở KTX tòa C, phòng thoáng mát.', 350000.00, 'RENT', '2026-04-30 23:59:59', '2026-04-10 18:00:00', 'APPROVED', 5, SYSDATETIME()),
-(2, 2, 7, N'Thanh lý tai nghe Bluetooth Sony cũ', N'Ít dùng nên bán lại cho bạn nào cần, âm thanh vẫn rất tốt, kèm cáp sạc.', 250000.00, 'SELL', '2026-03-25 23:59:59', '2026-03-20 12:00:00', 'APPROVED', 5, SYSDATETIME()),
-(3, 3, 5, N'Cần tìm bạn ở ghép KTX Tòa C', N'Phòng trống 1 chỗ, sinh hoạt sạch sẽ, giờ giấc thoải mái.', NULL, 'ROOMMATE', '2026-03-10 23:59:59', '2026-03-08 20:00:00', 'EXPIRED', 5, SYSDATETIME()); -- Bài mẫu đã quá hạn và chuyển trạng thái về EXPIRED (hết nhu cầu)
+(2, 1, 7, N'Nhờ mua suất cơm rang cổng trường ship qua Tòa A', N'Mình đang kẹt trên Thư viện Tòa A chưa xuống được, bạn nào tiện đi ăn mua giúp mình 1 suất cơm rang dưa bò mang lên Thư viện với nhé. Tiền cơm mình chuyển khoản.', 15000.00, 'DELIVERY', '2026-12-31 23:59:59', NULL, 'APPROVED', 1, SYSDATETIME()),
+(3, 2, 1, N'Lấy hộ tệp tài liệu ở quán photo cổng chính mang lên Thư viện', N'Mình đã in sẵn tập đề cương 50 trang ở quán photo cổng chính. Cần người lấy hộ mang lên phòng đọc.', 10000.00, 'DELIVERY', '2026-12-31 23:59:59', NULL, 'APPROVED', 1, SYSDATETIME()),
+(1, 4, 5, N'Nhờ lấy bưu phẩm Shopee trước cổng KTX Tòa C', N'Shipper vừa gọi giao hàng nhưng mình đang học. Bạn nào ở Tòa C ra cổng lấy giúp mình gói hàng nhỏ nhé.', 10000.00, 'HELP', '2026-12-31 23:59:59', NULL, 'APPROVED', 1, SYSDATETIME());
 GO
 
--- Hình ảnh rao vặt mẫu
+-- Hình ảnh giao vặt mẫu
 INSERT INTO ClassifiedImages (PostID, ImageURL, IsPrimary) VALUES 
-(1, '/uploads/classified/ktx_room_402.jpg', 1),
-(2, '/uploads/classified/sony_headphone.jpg', 1);
+(1, 'https://images.unsplash.com/photo-1512058564366-18510be2db19?auto=format&fit=crop&w=600&q=80', 1),
+(2, 'https://images.unsplash.com/photo-1568667256549-094345857637?auto=format&fit=crop&w=600&q=80', 1),
+(3, 'https://images.unsplash.com/photo-1580674285054-bed31e145f59?auto=format&fit=crop&w=600&q=80', 1);
 GO
 
--- Bình luận mẫu trên bài rao vặt
+-- Bình luận mẫu trên bài giao vặt
 INSERT INTO ClassifiedComments (PostID, UserID, CommentText) VALUES 
-(1, 2, N'Phòng mấy người ở vậy bạn ơi? Điện nước tính theo giá nhà nước hay dịch vụ?');
+(1, 3, N'Mình đang tiện đường lên Thư viện, mình nhận nhé!');
 GO
 
 

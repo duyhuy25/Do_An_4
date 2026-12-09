@@ -68,4 +68,23 @@ export async function addAuditLog(
   }
 }
 
+// Chạy nhiều câu lệnh trong một transaction: lỗi ở bất kỳ bước nào sẽ rollback toàn bộ.
+export async function withTransaction<T>(work: (newRequest: () => sql.Request) => Promise<T>): Promise<T> {
+  const pool = await sql.connect(config);
+  const transaction = new sql.Transaction(pool);
+  await transaction.begin();
+  try {
+    const result = await work(() => new sql.Request(transaction));
+    await transaction.commit();
+    return result;
+  } catch (error) {
+    try {
+      await transaction.rollback();
+    } catch {
+      // Transaction có thể đã bị SQL Server tự hủy.
+    }
+    throw error;
+  }
+}
+
 export { sql, config };

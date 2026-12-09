@@ -8,6 +8,8 @@ import lostReportRoutes from './routes/lostReportRoutes';
 import itemRoutes from './routes/itemRoutes';
 import claimRoutes from './routes/claimRoutes';
 import adminRoutes from './routes/adminRoutes';
+import classifiedRoutes from './routes/classifiedRoutes';
+import messageRoutes from './routes/messageRoutes';
 import dbRoutes from './routes/dbRoutes';
 
 const app: Application = express();
@@ -23,6 +25,8 @@ app.use('/api', lostReportRoutes);
 app.use('/api', itemRoutes);
 app.use('/api', claimRoutes);
 app.use('/api', adminRoutes);
+app.use('/api', classifiedRoutes);
+app.use('/api', messageRoutes);
 
 app.get('/api', (req: Request, res: Response) => {
   res.json({

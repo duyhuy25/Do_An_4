@@ -1,29 +1,54 @@
+import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
-import { sql, config, addAuditLog } from '../config/db';
-import { uploadImages } from '../middleware/uploadImages';
+import { sql, config, addAuditLog, withTransaction } from '../config/db';
+import { uploadImages, removeUploadedFiles } from '../middleware/uploadImages';
+import { optionalAuth, requireAuth, requireStaff, isStaffRole } from '../middleware/optionalAuth';
+import { generateMatchSuggestions } from '../services/matching';
 
 const router = Router();
 
+const ITEM_STATUSES = ['FOUND', 'RECEIVED', 'STORED', 'VERIFYING', 'CLAIMED', 'RETURNED', 'EXPIRED', 'DISPOSED'];
+
+const ITEM_SELECT = `
+  SELECT i.ItemID, i.CategoryID, c.CategoryName, i.LocationID, l.LocationName,
+         i.ItemName, i.Description, i.IdentifyingFeatures, i.FoundDate, i.Status,
+         i.StorageLocationID, s.StorageName, i.TrackingCode, i.ReceivedBy, i.ReturnedAt,
+         i.CreatedAt, image.ImageURL,
+         fr.FoundReportID, fr.FoundByUserID, u.FullName AS FinderName, u.Phone AS FinderPhone, u.Email AS FinderEmail,
+         fr.Status AS FoundReportStatus, fr.ReportDescription
+  FROM Items i
+  LEFT JOIN Categories c ON i.CategoryID = c.CategoryID
+  LEFT JOIN Locations l ON i.LocationID = l.LocationID
+  LEFT JOIN StorageLocations s ON i.StorageLocationID = s.StorageLocationID
+  LEFT JOIN FoundReports fr ON fr.ItemID = i.ItemID
+  LEFT JOIN Users u ON fr.FoundByUserID = u.UserID
+  OUTER APPLY (SELECT TOP 1 ImageURL FROM ItemImages WHERE ItemID = i.ItemID ORDER BY IsPrimary DESC, ImageID) image
+`;
+
+async function loadItem(itemId: number) {
+  const pool = await sql.connect(config);
+  const result = await pool.request().input('ItemID', sql.Int, itemId).query(`${ITEM_SELECT} WHERE i.ItemID = @ItemID`);
+  return result.recordset[0];
+}
+
 // GET /items: lấy danh sách vật phẩm đã nhặt / lưu kho (hỗ trợ tìm kiếm/lọc)
-router.get('/items', async (req: Request, res: Response) => {
+router.get('/items', optionalAuth, async (req: Request, res: Response) => {
   const { search, categoryId, locationId, status } = req.query;
 
   try {
     const pool = await sql.connect(config);
-
-    let query = `
-      SELECT i.ItemID, i.CategoryID, c.CategoryName, i.LocationID, l.LocationName,
-             i.ItemName, i.Description, i.IdentifyingFeatures, i.FoundDate, i.Status,
-             i.StorageLocationID, s.StorageName, i.TrackingCode, i.ReceivedBy, i.ReturnedAt,
-             i.CreatedAt, image.ImageURL
-      FROM Items i
-      LEFT JOIN Categories c ON i.CategoryID = c.CategoryID
-      LEFT JOIN Locations l ON i.LocationID = l.LocationID
-      LEFT JOIN StorageLocations s ON i.StorageLocationID = s.StorageLocationID
-      OUTER APPLY (SELECT TOP 1 ImageURL FROM ItemImages WHERE ItemID = i.ItemID ORDER BY IsPrimary DESC, ImageID) image
-      WHERE 1 = 1
-    `;
+    let query = `${ITEM_SELECT} WHERE 1 = 1`;
     const request = pool.request();
+
+    // Tin báo nhặt chưa duyệt hoặc bị từ chối chỉ hiển thị với chính người đăng hoặc Admin/Staff
+    if (!isStaffRole(req.authUser?.roleId)) {
+      query += ` AND (fr.FoundReportID IS NULL OR fr.Status IN ('APPROVED', 'RECEIVED', 'CLOSED')`;
+      if (req.authUser) {
+        query += ` OR fr.FoundByUserID = @viewerUserId`;
+        request.input('viewerUserId', sql.Int, req.authUser.userId);
+      }
+      query += `)`;
+    }
 
     if (search) {
       query += ` AND (LOWER(i.ItemName) LIKE '%' + LOWER(@search) + '%' OR LOWER(i.Description) LIKE '%' + LOWER(@search) + '%' OR LOWER(i.IdentifyingFeatures) LIKE '%' + LOWER(@search) + '%' OR LOWER(i.TrackingCode) LIKE '%' + LOWER(@search) + '%')`;
@@ -43,7 +68,6 @@ router.get('/items', async (req: Request, res: Response) => {
     }
 
     query += ' ORDER BY i.CreatedAt DESC';
-
     const result = await request.query(query);
     return res.json(result.recordset);
   } catch (error) {
@@ -51,113 +75,243 @@ router.get('/items', async (req: Request, res: Response) => {
   }
 });
 
-// POST /found-reports: tạo báo nhặt đồ (sinh tracking code, có thể tạo MatchSuggestions)
-router.post('/found-reports', uploadImages.array('images', 10), async (req: Request, res: Response) => {
-  const { CategoryID, LocationID, ItemName, Description, IdentifyingFeatures, FoundDate, StorageLocationID } = req.body;
-
-  if (!CategoryID || !ItemName) {
-    return res.status(400).json({ message: 'Thiếu danh mục hoặc tên vật phẩm.' });
-  }
-
+// GET /found-reports: danh sách tất cả các tin báo nhặt (Admin/Staff)
+router.get('/found-reports', requireStaff, async (_req: Request, res: Response) => {
   try {
     const pool = await sql.connect(config);
-    const trackingCode = `TK-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
-
-    const insert = await pool.request()
-      .input('CategoryID', sql.Int, Number(CategoryID))
-      .input('LocationID', sql.Int, LocationID ? Number(LocationID) : null)
-      .input('ItemName', sql.NVarChar(200), ItemName)
-      .input('Description', sql.NVarChar(sql.MAX), Description || '')
-      .input('IdentifyingFeatures', sql.NVarChar(sql.MAX), IdentifyingFeatures || '')
-      .input('FoundDate', sql.DateTime2, FoundDate || new Date().toISOString())
-      .input('StorageLocationID', sql.Int, StorageLocationID ? Number(StorageLocationID) : 1)
-      .input('TrackingCode', sql.VarChar(50), trackingCode)
-      .query(`INSERT INTO Items (CategoryID, LocationID, ItemName, Description, IdentifyingFeatures, FoundDate, Status, StorageLocationID, TrackingCode, ReceivedBy, CreatedAt)
-              OUTPUT INSERTED.ItemID
-              VALUES (@CategoryID, @LocationID, @ItemName, @Description, @IdentifyingFeatures, @FoundDate, 'STORED', @StorageLocationID, @TrackingCode, 4, GETDATE())`);
-
-    const itemId = insert.recordset[0]?.ItemID;
-    const images = (req.files as Express.Multer.File[] | undefined) || [];
-    for (const [index, image] of images.entries()) {
-      await pool.request()
-        .input('ItemID', sql.Int, itemId)
-        .input('ImageURL', sql.VarChar(500), `/uploads/${image.filename}`)
-        .input('IsPrimary', sql.Bit, index === 0)
-        .query('INSERT INTO ItemImages (ItemID, ImageURL, IsPrimary) VALUES (@ItemID, @ImageURL, @IsPrimary)');
-    }
-    const result = await pool.request().input('ItemID', sql.Int, itemId).query(`
-      SELECT i.ItemID, i.CategoryID, c.CategoryName, i.LocationID, l.LocationName,
-             i.ItemName, i.Description, i.IdentifyingFeatures, i.FoundDate, i.Status,
-             i.StorageLocationID, s.StorageName, i.TrackingCode, i.ReceivedBy, i.ReturnedAt,
-             i.CreatedAt, image.ImageURL
-      FROM Items i
+    const result = await pool.request().query(`
+      SELECT fr.FoundReportID, fr.ItemID, fr.FoundByUserID, u.FullName AS FinderName, u.Phone AS FinderPhone, u.Email AS FinderEmail,
+             fr.ReportDescription, fr.ReportedAt, fr.Status AS FoundReportStatus, fr.ApprovedBy, fr.ApprovedAt,
+             i.ItemName, i.TrackingCode, i.Status AS ItemStatus, i.FoundDate,
+             i.CategoryID, c.CategoryName, i.LocationID, l.LocationName,
+             i.StorageLocationID, s.StorageName, i.Description, i.IdentifyingFeatures,
+             image.ImageURL
+      FROM FoundReports fr
+      INNER JOIN Items i ON fr.ItemID = i.ItemID
+      LEFT JOIN Users u ON fr.FoundByUserID = u.UserID
       LEFT JOIN Categories c ON i.CategoryID = c.CategoryID
       LEFT JOIN Locations l ON i.LocationID = l.LocationID
       LEFT JOIN StorageLocations s ON i.StorageLocationID = s.StorageLocationID
       OUTER APPLY (SELECT TOP 1 ImageURL FROM ItemImages WHERE ItemID = i.ItemID ORDER BY IsPrimary DESC, ImageID) image
-      WHERE i.ItemID = @ItemID
+      ORDER BY fr.ReportedAt DESC
     `);
+    return res.json(result.recordset);
+  } catch (error) {
+    return res.status(500).json({ message: 'Không thể tải báo nhặt đồ.', error: (error as Error).message });
+  }
+});
 
-    const newItem = result.recordset[0];
+// PUT /found-reports/:id/status: duyệt hoặc từ chối tin báo nhặt đồ (Admin/Staff)
+router.put('/found-reports/:id/status', requireStaff, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const { Status } = req.body;
+  const staffId = req.authUser!.userId;
 
-    const pendingLost = await pool.request().input('CategoryID', sql.Int, Number(CategoryID)).query(`
-      SELECT LostReportID, Title, CategoryID, LocationID
-      FROM LostReports
-      WHERE CategoryID = @CategoryID AND Status IN ('APPROVED', 'PENDING')
-    `);
+  if (!['APPROVED', 'REJECTED'].includes(Status)) {
+    return res.status(400).json({ message: 'Trạng thái chỉ được là APPROVED hoặc REJECTED.' });
+  }
 
-    for (const row of pendingLost.recordset) {
-      await pool.request()
-        .input('LostReportID', sql.Int, row.LostReportID)
-        .input('ItemID', sql.Int, itemId)
-        .input('Reason', sql.NVarChar(sql.MAX), `Trùng khớp danh mục (${newItem.CategoryName}) và khu vực nhặt được (${newItem.LocationName || 'Không rõ'}).`)
-        .query(`INSERT INTO MatchSuggestions (LostReportID, ItemID, MatchScore, Reason, Status, CreatedAt)
-                VALUES (@LostReportID, @ItemID, 85.0, @Reason, 'PENDING', GETDATE())`);
+  try {
+    const pool = await sql.connect(config);
+    const update = await pool.request()
+      .input('Status', sql.VarChar(30), Status)
+      .input('ApprovedBy', sql.Int, staffId)
+      .input('FoundReportID', sql.Int, id)
+      .query(`
+        UPDATE FoundReports
+        SET Status = @Status, ApprovedBy = @ApprovedBy, ApprovedAt = GETDATE()
+        OUTPUT INSERTED.ItemID
+        WHERE FoundReportID = @FoundReportID AND Status = 'PENDING'
+      `);
+
+    if (update.recordset.length === 0) {
+      return res.status(409).json({ message: 'Tin báo nhặt không tồn tại hoặc đã được xử lý trước đó.' });
     }
 
-    await addAuditLog('CREATE_FOUND_ITEM', 'Items', itemId ?? null, 4, `Tiếp nhận đồ nhặt được: ${ItemName} [${trackingCode}]`);
-    return res.status(201).json(newItem);
+    if (Status === 'APPROVED') {
+      await generateMatchSuggestions({ itemId: update.recordset[0].ItemID });
+    }
+
+    await addAuditLog('APPROVE_FOUND_REPORT', 'FoundReports', id, staffId, `Phê duyệt tin báo nhặt #${id} -> ${Status}`);
+    return res.json({ message: 'Đã cập nhật trạng thái tin báo nhặt.' });
   } catch (error) {
+    return res.status(500).json({ message: 'Không thể cập nhật trạng thái tin báo nhặt.', error: (error as Error).message });
+  }
+});
+
+// POST /found-reports: tạo báo nhặt đồ
+// Hỗ trợ 2 chế độ cất giữ:
+// 1. Người tìm thấy tự giữ: CustodyType = 'FINDER' -> Status = 'FOUND', StorageLocationID = null
+// 2. Bàn giao lưu kho: CustodyType = 'WAREHOUSE' -> Status = 'STORED', StorageLocationID = ...
+router.post('/found-reports', requireAuth, uploadImages.array('images', 10), async (req: Request, res: Response) => {
+  const { CategoryID, LocationID, ItemName, Description, IdentifyingFeatures, FoundDate, StorageLocationID, CustodyType, Status: inputStatus } = req.body;
+  const files = req.files as Express.Multer.File[] | undefined;
+  const finderUserId = req.authUser!.userId;
+  const isStaff = isStaffRole(req.authUser!.roleId);
+
+  if (!CategoryID || !ItemName?.trim()) {
+    removeUploadedFiles(files);
+    return res.status(400).json({ message: 'Thiếu danh mục hoặc tên vật phẩm.' });
+  }
+
+  const isStored = CustodyType === 'WAREHOUSE' || inputStatus === 'STORED';
+  if (isStored && !StorageLocationID) {
+    removeUploadedFiles(files);
+    return res.status(400).json({ message: 'Vui lòng chọn kho đã bàn giao đồ vật.' });
+  }
+  if (FoundDate && new Date(FoundDate).getTime() > Date.now() + 60 * 1000) {
+    removeUploadedFiles(files);
+    return res.status(400).json({ message: 'Ngày nhặt được không thể ở tương lai.' });
+  }
+
+  const itemStatus = isStored ? 'STORED' : 'FOUND';
+  // Chỉ ghi nhận người tiếp nhận khi chính nhân viên tạo tin; sinh viên gửi kho thì để trống.
+  const receivedBy = isStored && isStaff ? finderUserId : null;
+  const foundReportStatus = isStaff ? 'APPROVED' : 'PENDING';
+
+  try {
+    const { itemId, trackingCode } = await withTransaction(async (newRequest) => {
+      // Chèn mã tạm rồi đổi thành mã theo ItemID để không bao giờ trùng.
+      const insertItem = await newRequest()
+        .input('CategoryID', sql.Int, Number(CategoryID))
+        .input('LocationID', sql.Int, LocationID ? Number(LocationID) : null)
+        .input('ItemName', sql.NVarChar(200), ItemName.trim())
+        .input('Description', sql.NVarChar(sql.MAX), Description || '')
+        .input('IdentifyingFeatures', sql.NVarChar(sql.MAX), IdentifyingFeatures || '')
+        .input('FoundDate', sql.DateTime2, FoundDate ? new Date(FoundDate) : new Date())
+        .input('Status', sql.VarChar(30), itemStatus)
+        .input('StorageLocationID', sql.Int, isStored ? Number(StorageLocationID) : null)
+        .input('TrackingCode', sql.VarChar(50), `TMP-${crypto.randomUUID()}`)
+        .input('ReceivedBy', sql.Int, receivedBy)
+        .query(`
+          INSERT INTO Items (CategoryID, LocationID, ItemName, Description, IdentifyingFeatures, FoundDate, Status, StorageLocationID, TrackingCode, ReceivedBy, ReceivedAt, CreatedAt)
+          OUTPUT INSERTED.ItemID
+          VALUES (@CategoryID, @LocationID, @ItemName, @Description, @IdentifyingFeatures, @FoundDate, @Status, @StorageLocationID, @TrackingCode, @ReceivedBy,
+                  CASE WHEN @ReceivedBy IS NOT NULL THEN GETDATE() ELSE NULL END, GETDATE())
+        `);
+      const newItemId: number = insertItem.recordset[0].ItemID;
+      const code = `TK-${new Date().getFullYear()}-${String(newItemId).padStart(5, '0')}`;
+
+      await newRequest()
+        .input('ItemID', sql.Int, newItemId)
+        .input('TrackingCode', sql.VarChar(50), code)
+        .query('UPDATE Items SET TrackingCode = @TrackingCode WHERE ItemID = @ItemID');
+
+      await newRequest()
+        .input('ItemID', sql.Int, newItemId)
+        .input('FoundByUserID', sql.Int, finderUserId)
+        .input('ReportDescription', sql.NVarChar(sql.MAX), Description || '')
+        .input('Status', sql.VarChar(30), foundReportStatus)
+        .input('ApprovedBy', sql.Int, isStaff ? finderUserId : null)
+        .query(`
+          INSERT INTO FoundReports (ItemID, FoundByUserID, ReportDescription, ReportedAt, Status, ApprovedBy, ApprovedAt)
+          VALUES (@ItemID, @FoundByUserID, @ReportDescription, GETDATE(), @Status, @ApprovedBy, CASE WHEN @ApprovedBy IS NOT NULL THEN GETDATE() ELSE NULL END)
+        `);
+
+      for (const [index, image] of (files || []).entries()) {
+        await newRequest()
+          .input('ItemID', sql.Int, newItemId)
+          .input('ImageURL', sql.VarChar(500), `/uploads/${image.filename}`)
+          .input('IsPrimary', sql.Bit, index === 0)
+          .query('INSERT INTO ItemImages (ItemID, ImageURL, IsPrimary) VALUES (@ItemID, @ImageURL, @IsPrimary)');
+      }
+
+      return { itemId: newItemId, trackingCode: code };
+    });
+
+    // Tin của sinh viên phải được duyệt rồi mới đem đi so khớp.
+    if (foundReportStatus === 'APPROVED') {
+      await generateMatchSuggestions({ itemId });
+    }
+
+    await addAuditLog('CREATE_FOUND_ITEM', 'Items', itemId, finderUserId, `Báo nhặt đồ: ${ItemName} [${trackingCode}], Hiện trạng: ${itemStatus}`);
+    return res.status(201).json(await loadItem(itemId));
+  } catch (error) {
+    removeUploadedFiles(files);
     return res.status(500).json({ message: 'Không thể tạo báo nhặt đồ.', error: (error as Error).message });
   }
 });
 
-// PUT /items/:id: cập nhật trạng thái hoặc kho lưu trữ của vật phẩm
-router.put('/items/:id', async (req: Request, res: Response) => {
-  const { id } = req.params;
+// PUT /items/:id/store: Tiếp nhận bàn giao vật phẩm vào kho (chuyển từ FOUND sang STORED)
+router.put('/items/:id/store', requireStaff, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const { StorageLocationID } = req.body;
+  const staffId = req.authUser!.userId;
+
+  if (!StorageLocationID) {
+    return res.status(400).json({ message: 'Cần chọn kho lưu trữ.' });
+  }
+
+  try {
+    await withTransaction(async (newRequest) => {
+      const update = await newRequest()
+        .input('ItemID', sql.Int, id)
+        .input('StorageLocationID', sql.Int, Number(StorageLocationID))
+        .input('ReceivedBy', sql.Int, staffId)
+        .query(`
+          UPDATE Items
+          SET Status = 'STORED', StorageLocationID = @StorageLocationID,
+              ReceivedAt = GETDATE(), ReceivedBy = @ReceivedBy, UpdatedAt = GETDATE()
+          WHERE ItemID = @ItemID AND Status IN ('FOUND', 'RECEIVED')
+        `);
+      if (update.rowsAffected[0] === 0) {
+        throw Object.assign(new Error('Vật phẩm không tồn tại hoặc không còn ở trạng thái chờ nhập kho.'), { status: 409 });
+      }
+
+      // Nhân viên đã cầm đồ trên tay nên tin báo nhặt coi như được xác minh.
+      await newRequest()
+        .input('ItemID', sql.Int, id)
+        .input('StaffID', sql.Int, staffId)
+        .query(`
+          UPDATE FoundReports
+          SET Status = 'RECEIVED',
+              ApprovedBy = ISNULL(ApprovedBy, @StaffID),
+              ApprovedAt = ISNULL(ApprovedAt, GETDATE())
+          WHERE ItemID = @ItemID AND Status IN ('PENDING', 'APPROVED')
+        `);
+    });
+
+    await generateMatchSuggestions({ itemId: id });
+    await addAuditLog('STORE_FOUND_ITEM', 'Items', id, staffId, `Tiếp nhận đồ vào kho #${StorageLocationID}`);
+    return res.json({ message: 'Đã tiếp nhận bàn giao đồ vào kho thành công.' });
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status) return res.status(status).json({ message: (error as Error).message });
+    return res.status(500).json({ message: 'Lỗi khi nhập kho vật phẩm.', error: (error as Error).message });
+  }
+});
+
+// PUT /items/:id: cập nhật trạng thái hoặc kho lưu trữ của vật phẩm (Admin/Staff)
+router.put('/items/:id', requireStaff, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
   const { Status, StorageLocationID } = req.body;
+
+  if (Status && !ITEM_STATUSES.includes(Status)) {
+    return res.status(400).json({ message: `Trạng thái '${Status}' không hợp lệ.` });
+  }
+  if (Status === 'RETURNED') {
+    return res.status(400).json({ message: 'Hãy trao trả đồ thông qua việc duyệt yêu cầu nhận đồ để có biên bản trao trả.' });
+  }
 
   try {
     const pool = await sql.connect(config);
-    const itemCheck = await pool.request().input('ItemID', sql.Int, Number(id)).query('SELECT * FROM Items WHERE ItemID = @ItemID');
-    if (itemCheck.recordset.length === 0) {
+    const update = await pool.request()
+      .input('ItemID', sql.Int, id)
+      .input('Status', sql.VarChar(30), Status || null)
+      .input('StorageLocationID', sql.Int, StorageLocationID ? Number(StorageLocationID) : null)
+      .query(`
+        UPDATE Items
+        SET Status = ISNULL(@Status, Status),
+            StorageLocationID = ISNULL(@StorageLocationID, StorageLocationID),
+            UpdatedAt = GETDATE()
+        WHERE ItemID = @ItemID
+      `);
+    if (update.rowsAffected[0] === 0) {
       return res.status(404).json({ message: 'Không tìm thấy vật phẩm' });
     }
 
-    if (Status) {
-      await pool.request().input('Status', sql.VarChar(30), Status).input('ItemID', sql.Int, Number(id)).query('UPDATE Items SET Status = @Status WHERE ItemID = @ItemID');
-    }
-
-    if (StorageLocationID) {
-      await pool.request().input('StorageLocationID', sql.Int, Number(StorageLocationID)).input('ItemID', sql.Int, Number(id)).query('UPDATE Items SET StorageLocationID = @StorageLocationID WHERE ItemID = @ItemID');
-    }
-
-    await addAuditLog('UPDATE_ITEM', 'Items', Number(id), 1, `Cập nhật trạng thái đồ vật #${id} -> ${Status}`);
-
-    const result = await pool.request().input('ItemID', sql.Int, Number(id)).query(`
-      SELECT i.ItemID, i.CategoryID, c.CategoryName, i.LocationID, l.LocationName,
-             i.ItemName, i.Description, i.IdentifyingFeatures, i.FoundDate, i.Status,
-             i.StorageLocationID, s.StorageName, i.TrackingCode, i.ReceivedBy, i.ReturnedAt,
-             i.CreatedAt, image.ImageURL
-      FROM Items i
-      LEFT JOIN Categories c ON i.CategoryID = c.CategoryID
-      LEFT JOIN Locations l ON i.LocationID = l.LocationID
-      LEFT JOIN StorageLocations s ON i.StorageLocationID = s.StorageLocationID
-      OUTER APPLY (SELECT TOP 1 ImageURL FROM ItemImages WHERE ItemID = i.ItemID ORDER BY IsPrimary DESC, ImageID) image
-      WHERE i.ItemID = @ItemID
-    `);
-
-    return res.json(result.recordset[0]);
+    await addAuditLog('UPDATE_ITEM', 'Items', id, req.authUser!.userId, `Cập nhật đồ vật #${id} -> ${Status ?? 'giữ nguyên trạng thái'}`);
+    return res.json(await loadItem(id));
   } catch (error) {
     return res.status(500).json({ message: 'Không thể cập nhật trạng thái vật phẩm.', error: (error as Error).message });
   }

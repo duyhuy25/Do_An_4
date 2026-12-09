@@ -21,6 +21,13 @@ const imageFilter: multer.Options['fileFilter'] = (_req, file, callback) => {
   callback(new Error('Chỉ hỗ trợ tệp hình ảnh.'));
 };
 
+// Xóa các ảnh vừa upload khi việc lưu vào DB thất bại, tránh để lại file rác.
+export function removeUploadedFiles(files: Express.Multer.File[] | undefined) {
+  for (const file of files || []) {
+    fs.promises.unlink(file.path).catch(() => undefined);
+  }
+}
+
 export const uploadImages = multer({
   storage,
   fileFilter: imageFilter,

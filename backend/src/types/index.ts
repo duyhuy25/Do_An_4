@@ -70,13 +70,41 @@ export interface Item {
   IdentifyingFeatures?: string;
   FoundDate: string;
   Status: 'FOUND' | 'RECEIVED' | 'STORED' | 'VERIFYING' | 'CLAIMED' | 'RETURNED' | 'EXPIRED' | 'DISPOSED';
-  StorageLocationID?: number;
-  StorageName?: string;
+  StorageLocationID?: number | null;
+  StorageName?: string | null;
   TrackingCode: string;
   ReceivedBy?: number;
   ReturnedAt?: string;
   ImageURL?: string;
   CreatedAt: string;
+  FoundReportID?: number;
+  FoundByUserID?: number;
+  FinderName?: string;
+  FinderPhone?: string;
+  FinderEmail?: string;
+  FoundReportStatus?: string;
+}
+
+export interface FoundReport {
+  FoundReportID: number;
+  ItemID: number;
+  ItemName: string;
+  TrackingCode: string;
+  FoundByUserID: number;
+  FinderName: string;
+  FinderPhone?: string;
+  FinderEmail?: string;
+  ReportDescription?: string;
+  ReportedAt: string;
+  FoundReportStatus: 'PENDING' | 'APPROVED' | 'REJECTED' | 'RECEIVED' | 'CLOSED';
+  ApprovedBy?: number | null;
+  ApprovedAt?: string | null;
+  ItemStatus: string;
+  FoundDate: string;
+  CategoryName: string;
+  LocationName?: string;
+  StorageName?: string;
+  ImageURL?: string;
 }
 
 export interface Claim {

@@ -1,11 +1,14 @@
 import React from 'react';
-import { Search, ShieldCheck, UserCheck, LogIn, LogOut, User as UserIcon } from 'lucide-react';
+import { Search, ShoppingBag, ShieldCheck, LogIn, LogOut, PackageSearch, Sparkles } from 'lucide-react';
 import { User } from '../types';
 
+export type PortalType = 'lost' | 'classified' | 'admin';
+
 interface NavbarProps {
-  currentPortal: 'user' | 'admin';
-  onPortalChange: (portal: 'user' | 'admin') => void;
+  currentPortal: PortalType;
+  onPortalChange: (portal: PortalType) => void;
   pendingCount?: number;
+  pendingClassifiedCount?: number;
   currentUser: User | null;
   onOpenAuth: () => void;
   onLogout: () => void;
@@ -15,52 +18,89 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentPortal,
   onPortalChange,
   pendingCount = 0,
+  pendingClassifiedCount = 0,
   currentUser,
   onOpenAuth,
   onLogout
 }) => {
-  const isAdminOrStaff = currentUser && (currentUser.RoleName === 'Admin' || currentUser.RoleName === 'Staff' || currentUser.RoleID === 3 || currentUser.RoleID === 2);
+  const isAdminOrStaff = currentUser && (
+    currentUser.RoleName === 'Admin' ||
+    currentUser.RoleName === 'Staff' ||
+    currentUser.RoleID === 3 ||
+    currentUser.RoleID === 2
+  );
+
+  const totalAdminPending = pendingCount + pendingClassifiedCount;
 
   return (
     <header className="app-header">
       <div className="header-container">
-        <div className="brand-logo" onClick={() => onPortalChange('user')}>
+        {/* Logo & Slogan */}
+        <div className="brand-logo" onClick={() => onPortalChange('lost')}>
           <div className="logo-icon">
-            <Search size={22} />
+            <Search size={20} />
           </div>
           <div>
-            <span>Campus Lost & Found UTEHY</span>
-            <div style={{ fontSize: '0.7rem', color: '#94a3b8', fontWeight: 500 }}>
-              Hệ thống Quản lý Đồ Thất Lạc
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <span>CampusHub UTEHY</span>
+              <span style={{
+                backgroundColor: 'rgba(99, 102, 241, 0.25)',
+                color: '#818cf8',
+                fontSize: '0.65rem',
+                fontWeight: 700,
+                padding: '2px 6px',
+                borderRadius: '10px'
+              }}>
+                v2.0
+              </span>
+            </div>
+            <div style={{ fontSize: '0.72rem', color: '#94a3b8', fontWeight: 500 }}>
+              Đồ Thất Lạc & Rao Vặt Sinh Viên
             </div>
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-          {isAdminOrStaff && (
-            <div className="portal-switcher">
-              <button
-                className={`portal-btn ${currentPortal === 'user' ? 'active' : ''}`}
-                onClick={() => onPortalChange('user')}
-              >
-                <UserCheck size={16} />
-                <span>Giao diện Người dùng</span>
-              </button>
-              <button
-                className={`portal-btn ${currentPortal === 'admin' ? 'active' : ''}`}
-                onClick={() => onPortalChange('admin')}
-              >
-                <ShieldCheck size={16} />
-                <span>Trang Admin</span>
-                {pendingCount > 0 && (
-                  <span className="badge-count badge-amber" style={{ marginLeft: 4 }}>
-                    {pendingCount}
-                  </span>
-                )}
-              </button>
-            </div>
-          )}
+        {/* Main Navigation Portals */}
+        <div className="portal-switcher">
+          <button
+            className={`portal-btn ${currentPortal === 'lost' ? 'active' : ''}`}
+            onClick={() => onPortalChange('lost')}
+          >
+            <PackageSearch size={16} />
+            <span>Đồ Thất Lạc</span>
+          </button>
 
+          <button
+            className={`portal-btn ${currentPortal === 'classified' ? 'active' : ''}`}
+            onClick={() => onPortalChange('classified')}
+          >
+            <ShoppingBag size={16} />
+            <span>Nhờ Giao Việc & Mua Hộ</span>
+            {pendingClassifiedCount > 0 && isAdminOrStaff && (
+              <span className="badge-count badge-amber" style={{ marginLeft: 3 }}>
+                {pendingClassifiedCount}
+              </span>
+            )}
+          </button>
+
+          {isAdminOrStaff && (
+            <button
+              className={`portal-btn ${currentPortal === 'admin' ? 'active' : ''}`}
+              onClick={() => onPortalChange('admin')}
+            >
+              <ShieldCheck size={16} />
+              <span>Quản Trị</span>
+              {totalAdminPending > 0 && (
+                <span className="badge-count badge-amber" style={{ marginLeft: 4 }}>
+                  {totalAdminPending}
+                </span>
+              )}
+            </button>
+          )}
+        </div>
+
+        {/* User Account Controls */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
           {currentUser ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <div style={{ textAlign: 'right' }}>

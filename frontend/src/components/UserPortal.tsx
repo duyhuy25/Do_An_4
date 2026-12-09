@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, Handshake, LogIn } from 'lucide-react';
+import { resolveImageUrl } from '../api';
+import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, Handshake, LogIn, MessageSquare, MessageCircle } from 'lucide-react';
+import ChatWidget from './ChatWidget';
 import { LostReport, Item, Category, Location, StorageLocation, MatchSuggestion, Claim, User } from '../types';
 import { ReportLostModal } from './ReportLostModal';
 import { ReportFoundModal } from './ReportFoundModal';
@@ -42,6 +44,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   const [showLostModal, setShowLostModal] = useState(false);
   const [showFoundModal, setShowFoundModal] = useState(false);
   const [claimItem, setClaimItem] = useState<Item | null>(null);
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [chatRecipientId, setChatRecipientId] = useState<number | null>(null);
+  const [chatRecipientName, setChatRecipientName] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<{ type: 'lost' | 'item'; data: any } | null>(null);
 
   const requireAuthAction = (action: () => void) => {
@@ -62,6 +67,17 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     const matchesLocation = selectedLocation === 'ALL' || r.LocationID === parseInt(selectedLocation);
     return matchesSearch && matchesCategory && matchesLocation;
   });
+
+  const getImageUrl = (url?: string | null) => {
+    return resolveImageUrl(url);
+  };
+
+  const isAdminOrStaff = currentUser && (
+    currentUser.RoleName === 'Admin' ||
+    currentUser.RoleName === 'Staff' ||
+    currentUser.RoleID === 3 ||
+    currentUser.RoleID === 2
+  );
 
   // Lọc vật phẩm đã nhặt
   const filteredItems = items.filter((i) => {
@@ -192,7 +208,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                 <div key={report.LostReportID} className="item-card">
                   <div className="card-img-wrap">
                     <img
-                      src={report.ImageURL}
+                      src={getImageUrl(report.ImageURL)}
                       alt={report.Title}
                       className="card-img"
                       onError={(e) => {
@@ -200,9 +216,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                           'https://images.unsplash.com/photo-1584438784894-089d6a62b8fa?auto=format&fit=crop&w=600&q=80';
                       }}
                     />
-                    <span className={`card-badge badge-status-${report.Status.toLowerCase()}`}>
-                      {report.Status === 'APPROVED' ? 'Đã duyệt' : report.Status === 'PENDING' ? 'Chờ duyệt' : report.Status}
-                    </span>
+                    {(isAdminOrStaff || (currentUser && report.UserID === currentUser.UserID)) && (
+                      <span className={`card-badge badge-status-${report.Status.toLowerCase()}`}>
+                        {report.Status === 'APPROVED' ? 'Đã duyệt' : report.Status === 'PENDING' ? 'Chờ duyệt' : report.Status}
+                      </span>
+                    )}
                   </div>
 
                   <div className="card-body">
@@ -256,7 +274,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                 <div key={item.ItemID} className="item-card">
                   <div className="card-img-wrap">
                     <img
-                      src={item.ImageURL}
+                      src={getImageUrl(item.ImageURL)}
                       alt={item.ItemName}
                       className="card-img"
                       onError={(e) => {
@@ -265,7 +283,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                       }}
                     />
                     <span className={`card-badge badge-status-${item.Status.toLowerCase()}`}>
-                      {item.Status === 'STORED' ? 'Đang lưu kho' : item.Status === 'RETURNED' ? 'Đã trao trả' : item.Status}
+                      {item.Status === 'STORED' ? '🏢 Đang lưu kho' : item.Status === 'FOUND' ? '👤 Người nhặt giữ' : item.Status === 'RETURNED' ? '✅ Đã trao trả' : item.Status}
                     </span>
                   </div>
 
@@ -275,15 +293,21 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                       <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#38bdf8' }}>{item.TrackingCode}</span>
                     </div>
                     <h3 className="card-title">{item.ItemName}</h3>
-                    <p className="card-desc">{item.Description || 'Đang lưu trữ tại kho quản lý'}</p>
+                    <p className="card-desc">{item.Description || (item.Status === 'FOUND' ? 'Người tìm thấy đang tạm cất giữ' : 'Đang lưu trữ tại kho quản lý')}</p>
 
                     <div className="card-meta">
                       <div className="card-meta-item">
                         <MapPin size={14} /> Nơi nhặt: <strong style={{ color: '#f8fafc' }}>{item.LocationName}</strong>
                       </div>
-                      <div className="card-meta-item">
-                        🏢 Lưu giữ tại: <strong style={{ color: '#a5b4fc' }}>{item.StorageName}</strong>
-                      </div>
+                      {item.Status === 'FOUND' ? (
+                        <div className="card-meta-item">
+                          👤 Người nhặt giữ: <strong style={{ color: '#fbbf24' }}>{item.FinderName || 'Sinh viên'}</strong>
+                        </div>
+                      ) : (
+                        <div className="card-meta-item">
+                          🏢 Lưu giữ tại: <strong style={{ color: '#a5b4fc' }}>{item.StorageName || 'Kho bảo vệ'}</strong>
+                        </div>
+                      )}
                       <div className="card-meta-item">
                         <Calendar size={14} /> Nhặt ngày: {new Date(item.FoundDate).toLocaleDateString('vi-VN')}
                       </div>
@@ -297,15 +321,34 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                     >
                       <Eye size={14} /> Xem Chi Tiết
                     </button>
-                    {item.Status === 'STORED' ? (
+                    {item.Status === 'FOUND' && item.FoundByUserID && currentUser && currentUser.UserID !== item.FoundByUserID && (
+                      <button
+                        className="btn btn-emerald btn-sm"
+                        onClick={() => {
+                          setChatRecipientId(item.FoundByUserID ?? null);
+                          setChatRecipientName(item.FinderName || 'Người nhặt đồ');
+                          setIsChatOpen(true);
+                        }}
+                        title="Nhắn tin với người nhặt đồ"
+                      >
+                        <MessageSquare size={14} /> Nhắn Tin
+                      </button>
+                    )}
+                    {item.Status === 'RETURNED' ? (
+                      <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 700 }}>Đã trao trả</span>
+                    ) : currentUser && item.FoundByUserID === currentUser.UserID ? (
+                      <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 700 }}>
+                        {item.FoundReportStatus === 'PENDING' ? 'Tin của bạn đang chờ duyệt' : item.FoundReportStatus === 'REJECTED' ? 'Tin của bạn bị từ chối' : 'Bạn là người nhặt'}
+                      </span>
+                    ) : claims.some((c) => c.ItemID === item.ItemID && (c.Status === 'PENDING' || c.Status === 'VERIFYING')) ? (
+                      <span style={{ fontSize: '0.8rem', color: '#fbbf24', fontWeight: 700 }}>Đã gửi yêu cầu, chờ xác minh</span>
+                    ) : (
                       <button
                         className="btn btn-primary btn-sm"
                         onClick={() => requireAuthAction(() => setClaimItem(item))}
                       >
-                        <Handshake size={14} /> Xin Nhận Lại Đồ
+                        <Handshake size={14} /> Xin Nhận Lại
                       </button>
-                    ) : (
-                      <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 700 }}>Đã trao trả</span>
                     )}
                   </div>
                 </div>
@@ -418,7 +461,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           locations={locations}
           onClose={() => setShowLostModal(false)}
           onSubmit={(data) => {
-            onAddLostReport({ ...data, UserID: currentUser?.UserID || 2 });
+            onAddLostReport(data);
             setShowLostModal(false);
           }}
         />
@@ -442,9 +485,35 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           item={claimItem}
           onClose={() => setClaimItem(null)}
           onSubmit={(data) => {
-            onSubmitClaim({ ...data, UserID: currentUser?.UserID || 2 });
+            onSubmitClaim(data);
             setClaimItem(null);
           }}
+        />
+      )}
+
+      {/* Nút Hộp Thư Chat */}
+      {currentUser && !isChatOpen && (
+        <button
+          onClick={() => { setIsChatOpen(true); setChatRecipientId(null); setChatRecipientName(null); }}
+          style={{
+            position: 'fixed', bottom: 20, right: 20, zIndex: 9998,
+            width: 50, height: 50, borderRadius: '50%', background: '#38bdf8', color: '#fff',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            boxShadow: '0 4px 12px rgba(0,0,0,0.3)', border: 'none', cursor: 'pointer'
+          }}
+          title="Mở hộp thư tin nhắn"
+        >
+          <MessageCircle size={24} />
+        </button>
+      )}
+      
+      {/* Cửa sổ Chat */}
+      {isChatOpen && currentUser && (
+        <ChatWidget 
+          currentUser={currentUser} 
+          recipientId={chatRecipientId} 
+          recipientName={chatRecipientName}
+          onCloseChat={() => setIsChatOpen(false)} 
         />
       )}
 
@@ -462,7 +531,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             </div>
             <div className="modal-body">
               <img
-                src={selectedDetail.data.ImageURL}
+                src={getImageUrl(selectedDetail.data.ImageURL)}
                 alt=""
                 style={{ width: '100%', height: 240, objectFit: 'cover', borderRadius: 8, marginBottom: '1rem' }}
               />
@@ -483,6 +552,87 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                 )}
                 {selectedDetail.data.IdentifyingFeatures && (
                   <div><strong>Đặc điểm nhận dạng:</strong> {selectedDetail.data.IdentifyingFeatures}</div>
+                )}
+                {selectedDetail.type === 'item' && (
+                  <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.1)' }}>
+                    {selectedDetail.data.Status === 'FOUND' ? (
+                      <div>
+                        <div style={{ marginBottom: '0.5rem', color: '#fbbf24', fontWeight: 700 }}>
+                          👤 Hiện trạng: Người tìm thấy đang tự giữ món đồ
+                        </div>
+                        {selectedDetail.data.FinderName && (
+                          <div style={{ marginBottom: '0.5rem' }}>
+                            <strong>Người nhặt được:</strong> {selectedDetail.data.FinderName}
+                          </div>
+                        )}
+                        {currentUser ? (
+                          <div style={{ padding: '0.75rem', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.2)', borderRadius: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div>
+                              <strong>📞 SĐT liên hệ:</strong> 
+                              <span style={{ color: '#fbbf24', marginLeft: '0.5rem', fontWeight: 700 }}>
+                                {selectedDetail.data.FinderPhone || 'Đang cập nhật'}
+                              </span>
+                            </div>
+                            {selectedDetail.data.FoundByUserID && currentUser.UserID !== selectedDetail.data.FoundByUserID && (
+                              <button 
+                                className="btn btn-emerald btn-sm"
+                                onClick={() => {
+                                  setChatRecipientId(selectedDetail.data.FoundByUserID);
+                                  setChatRecipientName(selectedDetail.data.FinderName || 'Người nhặt đồ');
+                                  setIsChatOpen(true);
+                                  setSelectedDetail(null);
+                                }}
+                              >
+                                <MessageSquare size={14} style={{ marginRight: 4 }} /> Nhắn tin cho người nhặt
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <div style={{ padding: '0.75rem', background: 'rgba(255, 255, 255, 0.05)', border: '1px dashed rgba(255, 255, 255, 0.2)', borderRadius: 8, color: '#94a3b8', fontSize: '0.9rem', textAlign: 'center' }}>
+                            Vui lòng <span style={{ color: '#38bdf8', cursor: 'pointer', fontWeight: 600 }} onClick={onOpenAuth}>Đăng nhập</span> để liên hệ người nhặt đồ.
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div>
+                        <div style={{ color: '#34d399', fontWeight: 700, marginBottom: '0.4rem' }}>
+                          🏢 Hiện trạng: Đang lưu kho quản lý
+                        </div>
+                        <div><strong>Kho cất giữ:</strong> {selectedDetail.data.StorageName || 'Kho bảo vệ Tòa A'}</div>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {selectedDetail.type === 'lost' && selectedDetail.data.UserName && (
+                  <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid rgba(255,255,255,0.1)' }}>
+                    <div style={{ marginBottom: '0.5rem' }}><strong>Người đăng (Chủ nhân đồ vật):</strong> {selectedDetail.data.UserName}</div>
+                    {currentUser ? (
+                      <div style={{ padding: '0.75rem', background: 'rgba(56, 189, 248, 0.1)', border: '1px solid rgba(56, 189, 248, 0.2)', borderRadius: 8 }}>
+                        <strong>📞 Số điện thoại liên hệ:</strong> 
+                        <a href={`tel:${selectedDetail.data.UserPhone}`} style={{ color: '#38bdf8', marginLeft: '0.5rem', fontWeight: 700, textDecoration: 'none', marginRight: '1rem' }}>
+                          {selectedDetail.data.UserPhone || 'Không có'}
+                        </a>
+                        {currentUser.UserID !== selectedDetail.data.UserID && (
+                          <button 
+                            className="btn btn-emerald btn-sm" 
+                            style={{ padding: '4px 8px', fontSize: '0.75rem', float: 'right' }}
+                            onClick={() => {
+                              setChatRecipientId(selectedDetail.data.UserID);
+                              setChatRecipientName(selectedDetail.data.UserName);
+                              setIsChatOpen(true);
+                              setSelectedDetail(null);
+                            }}
+                          >
+                            <MessageSquare size={12} style={{marginRight: 4}}/> Nhắn tin
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div style={{ padding: '0.75rem', background: 'rgba(255, 255, 255, 0.05)', border: '1px dashed rgba(255, 255, 255, 0.2)', borderRadius: 8, color: '#94a3b8', fontSize: '0.9rem', textAlign: 'center' }}>
+                        Vui lòng <span style={{ color: '#38bdf8', cursor: 'pointer', fontWeight: 600 }} onClick={onOpenAuth}>Đăng nhập</span> để xem thông tin liên hệ và trao đổi với người đăng.
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             </div>

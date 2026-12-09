@@ -14,35 +14,69 @@ declare global {
   }
 }
 
-const authSecret = process.env.AUTH_SECRET || process.env.DB_PASSWORD || 'development-only-secret';
+export const ROLE = { STUDENT: 1, STAFF: 2, ADMIN: 3 } as const;
+
+export const isStaffRole = (roleId?: number) => roleId === ROLE.STAFF || roleId === ROLE.ADMIN;
+
+const authSecret = process.env.AUTH_SECRET || 'development-only-secret';
+if (!process.env.AUTH_SECRET) {
+  console.warn('[auth] AUTH_SECRET chưa được cấu hình trong .env, đang dùng khóa mặc định chỉ dành cho môi trường phát triển.');
+}
+
+const TOKEN_LIFETIME_MS = 8 * 60 * 60 * 1000;
 
 const sign = (payload: string) =>
   crypto.createHmac('sha256', authSecret).update(payload).digest('base64url');
 
 export function createAccessToken(user: { UserID: number; RoleID: number }): string {
-  const payload = Buffer.from(JSON.stringify({ userId: user.UserID, roleId: user.RoleID, exp: Date.now() + 8 * 60 * 60 * 1000 })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({ userId: user.UserID, roleId: user.RoleID, exp: Date.now() + TOKEN_LIFETIME_MS })).toString('base64url');
   return `${payload}.${sign(payload)}`;
 }
 
-// Authentication is optional on public listings; an invalid token is treated as anonymous.
-export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
+function readAuthUser(req: Request): AuthenticatedUser | undefined {
   const token = req.header('Authorization')?.replace(/^Bearer\s+/i, '');
-  if (!token) return next();
+  if (!token) return undefined;
 
   const [payload, signature] = token.split('.');
-  if (!payload || !signature) return next();
+  if (!payload || !signature) return undefined;
 
   const expected = Buffer.from(sign(payload));
   const received = Buffer.from(signature);
-  if (expected.length !== received.length || !crypto.timingSafeEqual(expected, received)) return next();
+  if (expected.length !== received.length || !crypto.timingSafeEqual(expected, received)) return undefined;
 
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString()) as AuthenticatedUser & { exp: number };
     if (Number.isInteger(data.userId) && Number.isInteger(data.roleId) && data.exp > Date.now()) {
-      req.authUser = { userId: data.userId, roleId: data.roleId };
+      return { userId: data.userId, roleId: data.roleId };
     }
   } catch {
-    // Keep the request anonymous when its token cannot be decoded.
+    // Token không giải mã được thì coi như chưa đăng nhập.
   }
+  return undefined;
+}
+
+// Dùng cho các trang công khai: có token hợp lệ thì gắn người dùng, không có thì vẫn cho qua.
+export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
+  req.authUser = readAuthUser(req);
   next();
+}
+
+// Bắt buộc đăng nhập.
+export function requireAuth(req: Request, res: Response, next: NextFunction) {
+  const user = readAuthUser(req);
+  if (!user) {
+    return res.status(401).json({ message: 'Vui lòng đăng nhập (hoặc đăng nhập lại) để thực hiện thao tác này.' });
+  }
+  req.authUser = user;
+  next();
+}
+
+// Bắt buộc là Nhân viên hoặc Quản trị viên.
+export function requireStaff(req: Request, res: Response, next: NextFunction) {
+  requireAuth(req, res, () => {
+    if (!isStaffRole(req.authUser?.roleId)) {
+      return res.status(403).json({ message: 'Chỉ Nhân viên hoặc Quản trị viên mới được thực hiện thao tác này.' });
+    }
+    next();
+  });
 }
