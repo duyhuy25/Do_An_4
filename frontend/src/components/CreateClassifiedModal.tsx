@@ -180,7 +180,7 @@ export const CreateClassifiedModal: React.FC<CreateClassifiedModalProps> = ({
               <input
                 type="number"
                 min="0"
-                step="5000"
+                step="1"
                 className="form-control"
                 placeholder={isPriceNegotiable ? 'Thỏa thuận / Miễn phí' : 'VD: 150000'}
                 value={price}
