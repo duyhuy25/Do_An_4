@@ -1,13 +1,26 @@
 import crypto from 'crypto';
-import { Router, Request, Response } from 'express';
+import { Request, Response } from 'express';
 import { sql, config, addAuditLog, withTransaction } from '../config/db';
 import { uploadImages, removeUploadedFiles } from '../middleware/uploadImages';
 import { optionalAuth, requireAuth, requireStaff, isStaffRole } from '../middleware/optionalAuth';
 import { generateMatchSuggestions } from '../services/matching';
+import { notifyUser } from '../services/notifications';
+import { assertStorageHasRoom } from '../services/storage';
+import { HttpError, assertActive, createRouter, readId, readPastDate, readRequiredId, readText, sendError } from '../utils/http';
 
-const router = Router();
+const router = createRouter();
 
-const ITEM_STATUSES = ['FOUND', 'RECEIVED', 'STORED', 'VERIFYING', 'CLAIMED', 'RETURNED', 'EXPIRED', 'DISPOSED'];
+// Các bước nhân viên được tự chuyển. Nhập kho, bàn giao và trao trả có thao tác riêng.
+const IN_STORAGE_STATUSES = ['RECEIVED', 'STORED', 'VERIFYING'];
+const ITEM_TRANSITIONS: Record<string, string[]> = {
+  STORED: IN_STORAGE_STATUSES,
+  VERIFYING: IN_STORAGE_STATUSES,
+  EXPIRED: ['FOUND', ...IN_STORAGE_STATUSES],
+  DISPOSED: [...IN_STORAGE_STATUSES, 'EXPIRED']
+};
+
+// Có yêu cầu đã duyệt nhưng chủ đồ chưa xác nhận nhận được đồ.
+const AWAITING_HANDOVER = `EXISTS (SELECT 1 FROM Claims c WHERE c.ItemID = i.ItemID AND c.Status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM Returns r WHERE r.ClaimID = c.ClaimID))`;
 
 const ITEM_SELECT = `
   SELECT i.ItemID, i.CategoryID, c.CategoryName, i.LocationID, l.LocationName,
@@ -15,7 +28,8 @@ const ITEM_SELECT = `
          i.StorageLocationID, s.StorageName, i.TrackingCode, i.ReceivedBy, i.ReturnedAt,
          i.CreatedAt, image.ImageURL,
          fr.FoundReportID, fr.FoundByUserID, u.FullName AS FinderName, u.Phone AS FinderPhone, u.Email AS FinderEmail,
-         fr.Status AS FoundReportStatus, fr.ReportDescription
+         fr.Status AS FoundReportStatus, fr.ReportDescription,
+         CAST(CASE WHEN ${AWAITING_HANDOVER} THEN 1 ELSE 0 END AS BIT) AS AwaitingHandover
   FROM Items i
   LEFT JOIN Categories c ON i.CategoryID = c.CategoryID
   LEFT JOIN Locations l ON i.LocationID = l.LocationID
@@ -51,7 +65,7 @@ router.get('/items', optionalAuth, async (req: Request, res: Response) => {
     }
 
     if (search) {
-      query += ` AND (LOWER(i.ItemName) LIKE '%' + LOWER(@search) + '%' OR LOWER(i.Description) LIKE '%' + LOWER(@search) + '%' OR LOWER(i.IdentifyingFeatures) LIKE '%' + LOWER(@search) + '%' OR LOWER(i.TrackingCode) LIKE '%' + LOWER(@search) + '%')`;
+      query += ` AND (LOWER(i.ItemName) LIKE '%' + LOWER(@search) + '%' OR LOWER(i.Description) LIKE '%' + LOWER(@search) + '%' ${isStaffRole(req.authUser?.roleId) ? `OR LOWER(i.IdentifyingFeatures) LIKE '%' + LOWER(@search) + '%'` : ''} OR LOWER(i.TrackingCode) LIKE '%' + LOWER(@search) + '%')`;
       request.input('search', sql.NVarChar(200), search.toString());
     }
     if (categoryId) {
@@ -69,9 +83,19 @@ router.get('/items', optionalAuth, async (req: Request, res: Response) => {
 
     query += ' ORDER BY i.CreatedAt DESC';
     const result = await request.query(query);
+    // Đặc điểm nhận dạng dùng để đối chiếu khi có người nhận đồ, nên chỉ nhân viên và người nhặt được xem.
+    if (!isStaffRole(req.authUser?.roleId)) {
+      for (const item of result.recordset) {
+        if (req.authUser && item.FoundByUserID === req.authUser.userId) continue;
+        item.HasHiddenFeatures = !!item.IdentifyingFeatures;
+        item.IdentifyingFeatures = null;
+        item.FinderEmail = null;
+        if (!req.authUser) item.FinderPhone = null;
+      }
+    }
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải vật phẩm.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải vật phẩm.');
   }
 });
 
@@ -97,7 +121,7 @@ router.get('/found-reports', requireStaff, async (_req: Request, res: Response) 
     `);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải báo nhặt đồ.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải báo nhặt đồ.');
   }
 });
 
@@ -112,30 +136,51 @@ router.put('/found-reports/:id/status', requireStaff, async (req: Request, res: 
   }
 
   try {
-    const pool = await sql.connect(config);
-    const update = await pool.request()
-      .input('Status', sql.VarChar(30), Status)
-      .input('ApprovedBy', sql.Int, staffId)
-      .input('FoundReportID', sql.Int, id)
-      .query(`
-        UPDATE FoundReports
-        SET Status = @Status, ApprovedBy = @ApprovedBy, ApprovedAt = GETDATE()
-        OUTPUT INSERTED.ItemID
-        WHERE FoundReportID = @FoundReportID AND Status = 'PENDING'
-      `);
+    const report = await withTransaction(async (newRequest) => {
+      const current = (await newRequest().input('FoundReportID', sql.Int, id).query(`
+        SELECT fr.ItemID, fr.FoundByUserID, fr.Status, i.ItemName, i.Status AS ItemStatus, i.StorageLocationID
+        FROM FoundReports fr WITH (UPDLOCK)
+        INNER JOIN Items i WITH (UPDLOCK) ON i.ItemID = fr.ItemID
+        WHERE fr.FoundReportID = @FoundReportID
+      `)).recordset[0];
+      if (!current) throw new HttpError(404, 'Không tìm thấy tin báo nhặt.');
+      if (current.Status !== 'PENDING') throw new HttpError(409, 'Tin báo nhặt này đã được xử lý trước đó.');
 
-    if (update.recordset.length === 0) {
-      return res.status(409).json({ message: 'Tin báo nhặt không tồn tại hoặc đã được xử lý trước đó.' });
-    }
+      // Người nhặt chọn nộp kho: duyệt tin nghĩa là nhân viên xác nhận kho đã nhận được đồ.
+      const receivesIntoStorage = Status === 'APPROVED' && current.ItemStatus === 'STORED' && current.StorageLocationID;
+      if (receivesIntoStorage) await assertStorageHasRoom(newRequest, current.StorageLocationID);
 
+      await newRequest()
+        .input('Status', sql.VarChar(30), receivesIntoStorage ? 'RECEIVED' : Status)
+        .input('StaffID', sql.Int, staffId)
+        .input('FoundReportID', sql.Int, id)
+        .query('UPDATE FoundReports SET Status = @Status, ApprovedBy = @StaffID, ApprovedAt = GETDATE() WHERE FoundReportID = @FoundReportID');
+      if (receivesIntoStorage) {
+        await newRequest()
+          .input('ItemID', sql.Int, current.ItemID)
+          .input('StaffID', sql.Int, staffId)
+          .query('UPDATE Items SET ReceivedBy = @StaffID, ReceivedAt = GETDATE(), UpdatedAt = GETDATE() WHERE ItemID = @ItemID');
+      }
+      return current;
+    });
+
+    await notifyUser({
+      userId: report.FoundByUserID,
+      title: Status === 'APPROVED' ? 'Tin báo nhặt đã được duyệt' : 'Tin báo nhặt bị từ chối',
+      message: Status === 'APPROVED'
+        ? `Tin "${report.ItemName}" đã được duyệt và đang hiển thị công khai. Cảm ơn bạn!`
+        : `Tin "${report.ItemName}" không được duyệt. Bạn có thể đăng lại với thông tin đầy đủ hơn.`,
+      type: `FOUND_REPORT_${Status}`,
+      relatedId: report.ItemID
+    });
     if (Status === 'APPROVED') {
-      await generateMatchSuggestions({ itemId: update.recordset[0].ItemID });
+      await generateMatchSuggestions({ itemId: report.ItemID });
     }
 
     await addAuditLog('APPROVE_FOUND_REPORT', 'FoundReports', id, staffId, `Phê duyệt tin báo nhặt #${id} -> ${Status}`);
     return res.json({ message: 'Đã cập nhật trạng thái tin báo nhặt.' });
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể cập nhật trạng thái tin báo nhặt.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể cập nhật trạng thái tin báo nhặt.');
   }
 });
 
@@ -144,43 +189,41 @@ router.put('/found-reports/:id/status', requireStaff, async (req: Request, res: 
 // 1. Người tìm thấy tự giữ: CustodyType = 'FINDER' -> Status = 'FOUND', StorageLocationID = null
 // 2. Bàn giao lưu kho: CustodyType = 'WAREHOUSE' -> Status = 'STORED', StorageLocationID = ...
 router.post('/found-reports', requireAuth, uploadImages.array('images', 10), async (req: Request, res: Response) => {
-  const { CategoryID, LocationID, ItemName, Description, IdentifyingFeatures, FoundDate, StorageLocationID, CustodyType, Status: inputStatus } = req.body;
+  const { CustodyType, Status: inputStatus } = req.body;
   const files = req.files as Express.Multer.File[] | undefined;
   const finderUserId = req.authUser!.userId;
   const isStaff = isStaffRole(req.authUser!.roleId);
-
-  if (!CategoryID || !ItemName?.trim()) {
-    removeUploadedFiles(files);
-    return res.status(400).json({ message: 'Thiếu danh mục hoặc tên vật phẩm.' });
-  }
-
   const isStored = CustodyType === 'WAREHOUSE' || inputStatus === 'STORED';
-  if (isStored && !StorageLocationID) {
-    removeUploadedFiles(files);
-    return res.status(400).json({ message: 'Vui lòng chọn kho đã bàn giao đồ vật.' });
-  }
-  if (FoundDate && new Date(FoundDate).getTime() > Date.now() + 60 * 1000) {
-    removeUploadedFiles(files);
-    return res.status(400).json({ message: 'Ngày nhặt được không thể ở tương lai.' });
-  }
+
+  const categoryId = readRequiredId(req.body.CategoryID, 'Danh mục');
+  const locationId = readId(req.body.LocationID, 'Địa điểm');
+  const itemName = readText(req.body.ItemName, 'Tên vật phẩm', 200, true);
+  const description = readText(req.body.Description, 'Mô tả', 5000);
+  const features = readText(req.body.IdentifyingFeatures, 'Đặc điểm nhận dạng', 2000);
+  const foundDate = readPastDate(req.body.FoundDate, 'Ngày nhặt được');
+  const storageLocationId = isStored ? readRequiredId(req.body.StorageLocationID, 'Kho đã bàn giao đồ vật') : null;
 
   const itemStatus = isStored ? 'STORED' : 'FOUND';
   // Chỉ ghi nhận người tiếp nhận khi chính nhân viên tạo tin; sinh viên gửi kho thì để trống.
   const receivedBy = isStored && isStaff ? finderUserId : null;
-  const foundReportStatus = isStaff ? 'APPROVED' : 'PENDING';
+  const foundReportStatus = !isStaff ? 'PENDING' : isStored ? 'RECEIVED' : 'APPROVED';
 
   try {
     const { itemId, trackingCode } = await withTransaction(async (newRequest) => {
+      await assertActive(newRequest, 'Categories', categoryId);
+      await assertActive(newRequest, 'Locations', locationId);
+      if (storageLocationId) await assertStorageHasRoom(newRequest, storageLocationId);
+
       // Chèn mã tạm rồi đổi thành mã theo ItemID để không bao giờ trùng.
       const insertItem = await newRequest()
-        .input('CategoryID', sql.Int, Number(CategoryID))
-        .input('LocationID', sql.Int, LocationID ? Number(LocationID) : null)
-        .input('ItemName', sql.NVarChar(200), ItemName.trim())
-        .input('Description', sql.NVarChar(sql.MAX), Description || '')
-        .input('IdentifyingFeatures', sql.NVarChar(sql.MAX), IdentifyingFeatures || '')
-        .input('FoundDate', sql.DateTime2, FoundDate ? new Date(FoundDate) : new Date())
+        .input('CategoryID', sql.Int, categoryId)
+        .input('LocationID', sql.Int, locationId)
+        .input('ItemName', sql.NVarChar(200), itemName)
+        .input('Description', sql.NVarChar(sql.MAX), description)
+        .input('IdentifyingFeatures', sql.NVarChar(sql.MAX), features)
+        .input('FoundDate', sql.DateTime2, foundDate)
         .input('Status', sql.VarChar(30), itemStatus)
-        .input('StorageLocationID', sql.Int, isStored ? Number(StorageLocationID) : null)
+        .input('StorageLocationID', sql.Int, storageLocationId)
         .input('TrackingCode', sql.VarChar(50), `TMP-${crypto.randomUUID()}`)
         .input('ReceivedBy', sql.Int, receivedBy)
         .query(`
@@ -200,7 +243,7 @@ router.post('/found-reports', requireAuth, uploadImages.array('images', 10), asy
       await newRequest()
         .input('ItemID', sql.Int, newItemId)
         .input('FoundByUserID', sql.Int, finderUserId)
-        .input('ReportDescription', sql.NVarChar(sql.MAX), Description || '')
+        .input('ReportDescription', sql.NVarChar(sql.MAX), description)
         .input('Status', sql.VarChar(30), foundReportStatus)
         .input('ApprovedBy', sql.Int, isStaff ? finderUserId : null)
         .query(`
@@ -220,42 +263,40 @@ router.post('/found-reports', requireAuth, uploadImages.array('images', 10), asy
     });
 
     // Tin của sinh viên phải được duyệt rồi mới đem đi so khớp.
-    if (foundReportStatus === 'APPROVED') {
+    if (isStaff) {
       await generateMatchSuggestions({ itemId });
     }
 
-    await addAuditLog('CREATE_FOUND_ITEM', 'Items', itemId, finderUserId, `Báo nhặt đồ: ${ItemName} [${trackingCode}], Hiện trạng: ${itemStatus}`);
+    await addAuditLog('CREATE_FOUND_ITEM', 'Items', itemId, finderUserId, `Báo nhặt đồ: ${itemName} [${trackingCode}], Hiện trạng: ${itemStatus}`);
     return res.status(201).json(await loadItem(itemId));
   } catch (error) {
     removeUploadedFiles(files);
-    return res.status(500).json({ message: 'Không thể tạo báo nhặt đồ.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tạo báo nhặt đồ.');
   }
 });
 
 // PUT /items/:id/store: Tiếp nhận bàn giao vật phẩm vào kho (chuyển từ FOUND sang STORED)
 router.put('/items/:id/store', requireStaff, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  const { StorageLocationID } = req.body;
+  const storageLocationId = readRequiredId(req.body.StorageLocationID, 'Kho lưu trữ');
   const staffId = req.authUser!.userId;
 
-  if (!StorageLocationID) {
-    return res.status(400).json({ message: 'Cần chọn kho lưu trữ.' });
-  }
-
   try {
-    await withTransaction(async (newRequest) => {
+    const stored = await withTransaction(async (newRequest) => {
+      await assertStorageHasRoom(newRequest, storageLocationId);
       const update = await newRequest()
         .input('ItemID', sql.Int, id)
-        .input('StorageLocationID', sql.Int, Number(StorageLocationID))
+        .input('StorageLocationID', sql.Int, storageLocationId)
         .input('ReceivedBy', sql.Int, staffId)
         .query(`
           UPDATE Items
           SET Status = 'STORED', StorageLocationID = @StorageLocationID,
               ReceivedAt = GETDATE(), ReceivedBy = @ReceivedBy, UpdatedAt = GETDATE()
           WHERE ItemID = @ItemID AND Status IN ('FOUND', 'RECEIVED')
+            AND NOT EXISTS (SELECT 1 FROM FoundReports WHERE ItemID = @ItemID AND Status = 'REJECTED')
         `);
       if (update.rowsAffected[0] === 0) {
-        throw Object.assign(new Error('Vật phẩm không tồn tại hoặc không còn ở trạng thái chờ nhập kho.'), { status: 409 });
+        throw new HttpError(409, 'Vật phẩm không tồn tại, tin đã bị từ chối, hoặc không còn chờ nhập kho.');
       }
 
       // Nhân viên đã cầm đồ trên tay nên tin báo nhặt coi như được xác minh.
@@ -269,15 +310,46 @@ router.put('/items/:id/store', requireStaff, async (req: Request, res: Response)
               ApprovedAt = ISNULL(ApprovedAt, GETDATE())
           WHERE ItemID = @ItemID AND Status IN ('PENDING', 'APPROVED')
         `);
+
+      return (await newRequest().input('ItemID', sql.Int, id).query(`
+        SELECT i.ItemName, s.StorageName, fr.FoundByUserID, waiting.ClaimID, waiting.UserID AS OwnerID
+        FROM Items i
+        INNER JOIN StorageLocations s ON s.StorageLocationID = i.StorageLocationID
+        LEFT JOIN FoundReports fr ON fr.ItemID = i.ItemID
+        OUTER APPLY (
+          SELECT TOP 1 c.ClaimID, c.UserID FROM Claims c
+          WHERE c.ItemID = i.ItemID AND c.Status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM Returns r WHERE r.ClaimID = c.ClaimID)
+        ) waiting
+        WHERE i.ItemID = @ItemID
+      `)).recordset[0];
     });
 
+    // Người nhặt nộp kho thay vì giao tận tay: chủ đồ đã được duyệt cần biết nơi nhận mới.
+    if (stored.OwnerID) {
+      await notifyUser({
+        userId: stored.OwnerID,
+        title: 'Nơi nhận đồ đã thay đổi',
+        message: `Người nhặt đã nộp "${stored.ItemName}" vào ${stored.StorageName}. Bạn hãy đến đó để nhận.`,
+        type: 'CLAIM_APPROVED',
+        relatedId: stored.ClaimID
+      });
+    }
+
+    if (stored.FoundByUserID && stored.FoundByUserID !== staffId) {
+      await notifyUser({
+        userId: stored.FoundByUserID,
+        title: 'Kho đã nhận đồ bạn nộp',
+        message: `"${stored.ItemName}" đã được tiếp nhận vào ${stored.StorageName}. Cảm ơn bạn!`,
+        type: 'ITEM_STORED',
+        relatedId: id
+      });
+    }
+
     await generateMatchSuggestions({ itemId: id });
-    await addAuditLog('STORE_FOUND_ITEM', 'Items', id, staffId, `Tiếp nhận đồ vào kho #${StorageLocationID}`);
+    await addAuditLog('STORE_FOUND_ITEM', 'Items', id, staffId, `Tiếp nhận đồ vào kho #${storageLocationId}`);
     return res.json({ message: 'Đã tiếp nhận bàn giao đồ vào kho thành công.' });
   } catch (error) {
-    const status = (error as { status?: number }).status;
-    if (status) return res.status(status).json({ message: (error as Error).message });
-    return res.status(500).json({ message: 'Lỗi khi nhập kho vật phẩm.', error: (error as Error).message });
+    return sendError(res, error, 'Lỗi khi nhập kho vật phẩm.');
   }
 });
 
@@ -299,64 +371,108 @@ router.put('/items/:id/handover', requireAuth, async (req: Request, res: Respons
           INNER JOIN FoundReports fr ON fr.ItemID = i.ItemID
           WHERE i.ItemID = @ItemID AND i.Status = 'FOUND'
             AND fr.FoundByUserID = @UserID AND fr.Status = 'APPROVED'
+            AND NOT ${AWAITING_HANDOVER}
         `);
-      if (update.rowsAffected[0] === 0) return false;
+      if (update.rowsAffected[0] === 0) return null;
 
-      await newRequest()
+      const cancelled = await newRequest()
         .input('ItemID', sql.Int, id)
         .query(`
           UPDATE FoundReports SET Status = 'CLOSED' WHERE ItemID = @ItemID;
           UPDATE Claims
           SET Status = 'CANCELLED', RejectionReason = N'Người nhặt đã trả đồ trực tiếp cho chủ.'
+          OUTPUT INSERTED.ClaimID, INSERTED.UserID
           WHERE ItemID = @ItemID AND Status IN ('PENDING', 'VERIFYING');
           UPDATE MatchSuggestions SET Status = 'REJECTED' WHERE ItemID = @ItemID AND Status = 'PENDING';
         `);
-      return true;
+      return cancelled.recordset;
     });
     if (!updated) {
-      return res.status(409).json({ message: 'Chỉ người nhặt đang tự giữ đồ mới được xác nhận, và tin phải đã được duyệt.' });
+      return res.status(409).json({ message: 'Chỉ người nhặt đang tự giữ đồ mới được xác nhận, tin phải đã được duyệt và không đang chờ chủ đồ xác nhận.' });
     }
 
     await addAuditLog('HANDOVER_ITEM', 'Items', id, userId, `Người nhặt xác nhận đã trả đồ #${id} cho chủ, ẩn tin`);
-    return res.json(await loadItem(id));
+    const item = await loadItem(id);
+    for (const claim of updated) {
+      await notifyUser({
+        userId: claim.UserID,
+        title: 'Yêu cầu nhận đồ đã đóng',
+        message: `Người nhặt đã trả "${item.ItemName}" trực tiếp cho chủ nên yêu cầu của bạn được đóng lại. Nếu bạn chưa nhận được đồ, hãy liên hệ nhân viên.`,
+        type: 'CLAIM_CANCELLED',
+        relatedId: claim.ClaimID
+      });
+    }
+    return res.json(item);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể xác nhận đã trả đồ.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể xác nhận đã trả đồ.');
   }
 });
 
 // PUT /items/:id: cập nhật trạng thái hoặc kho lưu trữ của vật phẩm (Admin/Staff)
 router.put('/items/:id', requireStaff, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  const { Status, StorageLocationID } = req.body;
+  const Status = req.body.Status as string | undefined;
+  const storageLocationId = readId(req.body.StorageLocationID, 'Kho');
 
-  if (Status && !ITEM_STATUSES.includes(Status)) {
-    return res.status(400).json({ message: `Trạng thái '${Status}' không hợp lệ.` });
-  }
   if (Status === 'RETURNED') {
     return res.status(400).json({ message: 'Hãy trao trả đồ thông qua việc duyệt yêu cầu nhận đồ để có biên bản trao trả.' });
   }
+  if (Status && !ITEM_TRANSITIONS[Status]) {
+    return res.status(400).json({ message: `Không thể chuyển sang trạng thái '${Status}'.` });
+  }
+  if (!Status && !storageLocationId) {
+    return res.status(400).json({ message: 'Không có thông tin nào để cập nhật.' });
+  }
 
   try {
-    const pool = await sql.connect(config);
-    const update = await pool.request()
-      .input('ItemID', sql.Int, id)
-      .input('Status', sql.VarChar(30), Status || null)
-      .input('StorageLocationID', sql.Int, StorageLocationID ? Number(StorageLocationID) : null)
-      .query(`
-        UPDATE Items
-        SET Status = ISNULL(@Status, Status),
-            StorageLocationID = ISNULL(@StorageLocationID, StorageLocationID),
-            UpdatedAt = GETDATE()
-        WHERE ItemID = @ItemID
-      `);
-    if (update.rowsAffected[0] === 0) {
-      return res.status(404).json({ message: 'Không tìm thấy vật phẩm' });
-    }
+    await withTransaction(async (newRequest) => {
+      const item = (await newRequest().input('ItemID', sql.Int, id).query(`
+        SELECT i.Status, i.StorageLocationID, fr.Status AS FoundReportStatus,
+               (SELECT COUNT(*) FROM Claims c WHERE c.ItemID = i.ItemID AND c.Status IN ('PENDING', 'VERIFYING')) + CASE WHEN ${AWAITING_HANDOVER} THEN 1 ELSE 0 END AS OpenClaims
+        FROM Items i WITH (UPDLOCK)
+        LEFT JOIN FoundReports fr ON fr.ItemID = i.ItemID
+        WHERE i.ItemID = @ItemID
+      `)).recordset[0];
+      if (!item) throw new HttpError(404, 'Không tìm thấy vật phẩm.');
+      if (['PENDING', 'REJECTED'].includes(item.FoundReportStatus)) {
+        throw new HttpError(409, 'Tin báo nhặt của món đồ này chưa được duyệt.');
+      }
+      if (Status && !ITEM_TRANSITIONS[Status].includes(item.Status)) {
+        throw new HttpError(409, `Không thể chuyển món đồ từ trạng thái '${item.Status}' sang '${Status}'.`);
+      }
+      if (['EXPIRED', 'DISPOSED'].includes(Status || '') && item.OpenClaims > 0) {
+        throw new HttpError(409, 'Món đồ đang có yêu cầu nhận chờ xử lý. Hãy xử lý yêu cầu trước.');
+      }
+      if (storageLocationId && !IN_STORAGE_STATUSES.includes(item.Status)) {
+        throw new HttpError(409, 'Chỉ đồ đang lưu kho mới chuyển kho được.');
+      }
+      if (Status === 'STORED' && !storageLocationId && !item.StorageLocationID) {
+        throw new HttpError(400, 'Vui lòng chọn kho lưu trữ.');
+      }
+      if (storageLocationId && storageLocationId !== item.StorageLocationID) {
+        await assertStorageHasRoom(newRequest, storageLocationId);
+      }
 
-    await addAuditLog('UPDATE_ITEM', 'Items', id, req.authUser!.userId, `Cập nhật đồ vật #${id} -> ${Status ?? 'giữ nguyên trạng thái'}`);
+      await newRequest()
+        .input('ItemID', sql.Int, id)
+        .input('Status', sql.VarChar(30), Status || null)
+        .input('StorageLocationID', sql.Int, storageLocationId)
+        .query(`
+          UPDATE Items
+          SET Status = ISNULL(@Status, Status),
+              StorageLocationID = ISNULL(@StorageLocationID, StorageLocationID),
+              UpdatedAt = GETDATE()
+          WHERE ItemID = @ItemID;
+
+          IF @Status IN ('EXPIRED', 'DISPOSED')
+            UPDATE MatchSuggestions SET Status = 'REJECTED' WHERE ItemID = @ItemID AND Status = 'PENDING';
+        `);
+    });
+
+    await addAuditLog('UPDATE_ITEM', 'Items', id, req.authUser!.userId, `Cập nhật đồ vật #${id} -> ${Status ?? 'giữ nguyên trạng thái'}${storageLocationId ? `, kho #${storageLocationId}` : ''}`);
     return res.json(await loadItem(id));
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể cập nhật trạng thái vật phẩm.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể cập nhật trạng thái vật phẩm.');
   }
 });
 
