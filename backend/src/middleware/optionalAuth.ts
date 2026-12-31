@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { NextFunction, Request, Response } from 'express';
+import { sql, config } from '../config/db';
 
 export interface AuthenticatedUser {
   userId: number;
@@ -33,7 +34,7 @@ export function createAccessToken(user: { UserID: number; RoleID: number }): str
   return `${payload}.${sign(payload)}`;
 }
 
-function readAuthUser(req: Request): AuthenticatedUser | undefined {
+function readToken(req: Request): AuthenticatedUser | undefined {
   const token = req.header('Authorization')?.replace(/^Bearer\s+/i, '');
   if (!token) return undefined;
 
@@ -55,15 +56,27 @@ function readAuthUser(req: Request): AuthenticatedUser | undefined {
   return undefined;
 }
 
+// Token còn hạn nhưng tài khoản có thể vừa bị khóa hoặc đổi quyền, nên luôn hỏi lại DB.
+async function readAuthUser(req: Request): Promise<AuthenticatedUser | undefined> {
+  const token = readToken(req);
+  if (!token) return undefined;
+  const pool = await sql.connect(config);
+  const result = await pool.request()
+    .input('UserID', sql.Int, token.userId)
+    .query('SELECT RoleID FROM Users WHERE UserID = @UserID AND IsActive = 1');
+  const account = result.recordset[0];
+  return account ? { userId: token.userId, roleId: account.RoleID } : undefined;
+}
+
 // Dùng cho các trang công khai: có token hợp lệ thì gắn người dùng, không có thì vẫn cho qua.
-export function optionalAuth(req: Request, _res: Response, next: NextFunction) {
-  req.authUser = readAuthUser(req);
+export async function optionalAuth(req: Request, _res: Response, next: NextFunction) {
+  req.authUser = await readAuthUser(req);
   next();
 }
 
 // Bắt buộc đăng nhập.
-export function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const user = readAuthUser(req);
+export async function requireAuth(req: Request, res: Response, next: NextFunction) {
+  const user = await readAuthUser(req);
   if (!user) {
     return res.status(401).json({ message: 'Vui lòng đăng nhập (hoặc đăng nhập lại) để thực hiện thao tác này.' });
   }
@@ -73,7 +86,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
 
 // Bắt buộc là Nhân viên hoặc Quản trị viên.
 export function requireStaff(req: Request, res: Response, next: NextFunction) {
-  requireAuth(req, res, () => {
+  return requireAuth(req, res, () => {
     if (!isStaffRole(req.authUser?.roleId)) {
       return res.status(403).json({ message: 'Chỉ Nhân viên hoặc Quản trị viên mới được thực hiện thao tác này.' });
     }
