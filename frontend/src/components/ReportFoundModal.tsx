@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, PackageCheck, Handshake, ShieldAlert } from 'lucide-react';
 import { Category, Location, StorageLocation } from '../types';
 import { ImagePicker } from './ImagePicker';
+import { nowForInput } from '../dates';
 
 interface ReportFoundModalProps {
   categories: Category[];
@@ -23,7 +24,7 @@ export const ReportFoundModal: React.FC<ReportFoundModalProps> = ({
   const [locationId, setLocationId] = useState(locations[0]?.LocationID || 1);
   const [custodyType, setCustodyType] = useState<'FINDER' | 'WAREHOUSE'>('FINDER');
   const [storageLocationId, setStorageLocationId] = useState(storageLocations[0]?.StorageLocationID || 1);
-  const [foundDate, setFoundDate] = useState(new Date().toISOString().slice(0, 16));
+  const [foundDate, setFoundDate] = useState(nowForInput);
   const [features, setFeatures] = useState('');
   const [description, setDescription] = useState('');
   const [images, setImages] = useState<File[]>([]);
