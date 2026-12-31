@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { POST_TYPE_META } from '../classifiedMeta';
 import { apiFetch, resolveImageUrl } from '../api';
 import {
@@ -49,6 +49,9 @@ interface ClassifiedPortalProps {
   onDeleteComment: (postId: number, commentId: number) => Promise<void> | void;
   onReportPost: (postId: number, data: { reason: string; detailedReason: string }) => Promise<void> | void;
   onRefreshData?: () => void;
+  postToOpen: number | null; // đơn cần mở ngay khi bấm từ thông báo
+  onPostOpened: () => void;
+  onOpenChat: (userId: number, userName: string) => void;
 }
 
 export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
@@ -64,7 +67,10 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
   onAddComment,
   onDeleteComment,
   onReportPost,
-  onRefreshData
+  onRefreshData,
+  postToOpen,
+  onPostOpened,
+  onOpenChat
 }) => {
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
@@ -74,6 +80,17 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [selectedDetailPost, setSelectedDetailPost] = useState<ClassifiedPost | null>(null);
   const [reportingPost, setReportingPost] = useState<ClassifiedPost | null>(null);
+
+  useEffect(() => {
+    if (!postToOpen) return;
+    onPostOpened();
+    apiFetch(`/classified-posts/${postToOpen}`)
+      .then(async (res) => {
+        if (res.ok) setSelectedDetailPost(await res.json());
+        else alert('Đơn này không còn xem được.');
+      })
+      .catch(() => alert('Không kết nối được tới máy chủ. Vui lòng thử lại.'));
+  }, [postToOpen]);
 
   const requireAuthAction = (action: () => void) => {
     if (!currentUser) {
@@ -138,6 +155,7 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
           currentUser={currentUser}
           onClose={() => setSelectedDetailPost(null)}
           onOpenAuth={onOpenAuth}
+          onOpenChat={onOpenChat}
           onAssignPost={async (id) => {
             await onAssignPost(id);
             if (onRefreshData) onRefreshData();
