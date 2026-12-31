@@ -182,7 +182,7 @@ router.post('/claims', requireAuth, async (req: Request, res: Response) => {
       if (found.FoundByUserID === userId) {
         throw new HttpError(400, 'Bạn là người nhặt được món đồ này nên không thể gửi yêu cầu nhận lại.');
       }
-      if (CLOSED_ITEM_STATUSES.includes(found.Status)) {
+      if (CLOSED_ITEM_STATUSES.includes(found.Status) || (found.Status === 'FOUND' && found.FoundReportStatus === 'CLOSED')) {
         throw new HttpError(409, 'Vật phẩm này đã được trao trả hoặc không còn nhận yêu cầu.');
       }
 
