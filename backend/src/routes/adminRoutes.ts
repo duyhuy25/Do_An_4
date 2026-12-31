@@ -1,8 +1,10 @@
-import { Router, Request, Response } from 'express';
+import { Request, Response } from 'express';
 import { sql, config, addAuditLog } from '../config/db';
 import { optionalAuth, requireStaff, isStaffRole } from '../middleware/optionalAuth';
+import { notifyUser } from '../services/notifications';
+import { createRouter, readText, sendError } from '../utils/http';
 
-const router = Router();
+const router = createRouter();
 
 // GET /match-suggestions: Admin/Staff xem tất cả, sinh viên chỉ xem gợi ý cho bài báo mất của mình
 router.get('/match-suggestions', optionalAuth, async (req: Request, res: Response) => {
@@ -27,7 +29,7 @@ router.get('/match-suggestions', optionalAuth, async (req: Request, res: Respons
     `);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải gợi ý khớp.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải gợi ý khớp.');
   }
 });
 
@@ -38,8 +40,8 @@ router.get('/admin/stats', requireStaff, async (req: Request, res: Response) => 
     const [lostStats, foundStats, itemStats, claimStats, userStats, classifiedStats] = await Promise.all([
       pool.request().query(`SELECT COUNT(*) AS totalLost, SUM(CASE WHEN Status = 'PENDING' THEN 1 ELSE 0 END) AS pendingLost FROM LostReports`),
       pool.request().query(`SELECT COUNT(*) AS totalFound, SUM(CASE WHEN Status = 'PENDING' THEN 1 ELSE 0 END) AS pendingFound FROM FoundReports`),
-      pool.request().query(`SELECT COUNT(*) AS totalItems, SUM(CASE WHEN Status = 'STORED' THEN 1 ELSE 0 END) AS storedItems, SUM(CASE WHEN Status = 'RETURNED' THEN 1 ELSE 0 END) AS returnedItems FROM Items`),
-      pool.request().query(`SELECT COUNT(*) AS pendingClaims FROM Claims WHERE Status = 'PENDING'`),
+      pool.request().query(`SELECT COUNT(*) AS totalItems, SUM(CASE WHEN i.Status = 'STORED' AND ISNULL(fr.Status, '') NOT IN ('PENDING', 'REJECTED') THEN 1 ELSE 0 END) AS storedItems, SUM(CASE WHEN i.Status = 'RETURNED' THEN 1 ELSE 0 END) AS returnedItems FROM Items i LEFT JOIN FoundReports fr ON fr.ItemID = i.ItemID`),
+      pool.request().query(`SELECT COUNT(*) AS pendingClaims FROM Claims WHERE Status IN ('PENDING', 'VERIFYING')`),
       pool.request().query(`SELECT COUNT(*) AS totalUsers FROM Users`),
       pool.request().query(`
         SELECT COUNT(*) AS totalClassified,
@@ -66,7 +68,7 @@ router.get('/admin/stats', requireStaff, async (req: Request, res: Response) => 
       inProgressClassified: Number(classifiedStats.recordset[0]?.inProgressClassified || 0)
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải thống kê quản trị.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải thống kê quản trị.');
   }
 });
 
@@ -88,14 +90,15 @@ router.get('/admin/reports', requireStaff, async (req: Request, res: Response) =
     `);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải báo cáo vi phạm.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải báo cáo vi phạm.');
   }
 });
 
 // PUT /admin/reports/:id/status: Xử lý báo cáo vi phạm (PROCESSING / RESOLVED / REJECTED)
 router.put('/admin/reports/:id/status', requireStaff, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  const { Status, Resolution } = req.body;
+  const { Status } = req.body;
+  const Resolution = readText(req.body.Resolution, 'Kết quả xử lý', 2000);
   const staffId = req.authUser!.userId;
 
   if (!['PROCESSING', 'RESOLVED', 'REJECTED'].includes(Status)) {
@@ -108,20 +111,30 @@ router.put('/admin/reports/:id/status', requireStaff, async (req: Request, res: 
       .input('ReportID', sql.Int, id)
       .input('Status', sql.VarChar(30), Status)
       .input('HandledBy', sql.Int, staffId)
-      .input('Resolution', sql.NVarChar(sql.MAX), Resolution || '')
+      .input('Resolution', sql.NVarChar(sql.MAX), Resolution)
       .query(`
         UPDATE Reports
         SET Status = @Status, HandledBy = @HandledBy, HandledAt = SYSDATETIME(), Resolution = @Resolution
+        OUTPUT INSERTED.ReportedByUserID
         WHERE ReportID = @ReportID AND Status IN ('PENDING', 'PROCESSING')
       `);
-    if (update.rowsAffected[0] === 0) {
+    if (update.recordset.length === 0) {
       return res.status(409).json({ message: 'Báo cáo không tồn tại hoặc đã được xử lý xong.' });
     }
 
     await addAuditLog('RESOLVE_REPORT', 'Reports', id, staffId, `Xử lý báo cáo vi phạm #${id} -> ${Status}`);
+    if (Status !== 'PROCESSING') {
+      await notifyUser({
+        userId: update.recordset[0].ReportedByUserID,
+        title: Status === 'RESOLVED' ? 'Báo cáo của bạn đã được xử lý' : 'Báo cáo của bạn không được chấp nhận',
+        message: Resolution || (Status === 'RESOLVED' ? 'Ban quản trị đã xử lý vi phạm bạn báo cáo. Cảm ơn bạn!' : 'Ban quản trị không tìm thấy vi phạm.'),
+        type: `REPORT_${Status}`,
+        relatedId: id
+      });
+    }
     return res.json({ message: 'Đã cập nhật trạng thái báo cáo thành công.' });
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể cập nhật báo cáo.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể cập nhật báo cáo.');
   }
 });
 
@@ -136,7 +149,7 @@ router.get('/admin/logs', requireStaff, async (req: Request, res: Response) => {
     `);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải nhật ký hệ thống.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải nhật ký hệ thống.');
   }
 });
 
