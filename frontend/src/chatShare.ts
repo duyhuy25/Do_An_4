@@ -48,11 +48,11 @@ export function buildShareCards(posts: ClassifiedPost[], lostReports: LostReport
         imageUrl: p.ImageURL, ownerId: p.UserID, isOpen: p.Status === 'APPROVED'
       };
     }),
-    ...lostReports.filter((r) => !hidden.includes(r.Status)).map((r): ShareCard => ({
+    ...lostReports.filter((r) => ![...hidden, 'CLOSED'].includes(r.Status)).map((r): ShareCard => ({
       kind: 'lost', id: r.LostReportID, title: r.Title, label: '📢 Báo mất',
       detail: r.LocationName || r.CategoryName, imageUrl: r.ImageURL, ownerId: r.UserID, isOpen: r.Status === 'APPROVED'
     })),
-    ...items.filter((i) => !hidden.includes(i.FoundReportStatus || '')).map((i): ShareCard => ({
+    ...items.filter((i) => !hidden.includes(i.FoundReportStatus || '') && !(i.Status === 'FOUND' && i.FoundReportStatus === 'CLOSED')).map((i): ShareCard => ({
       kind: 'item', id: i.ItemID, title: i.ItemName, label: '📦 Đồ nhặt được',
       detail: i.LocationName || i.CategoryName, imageUrl: i.ImageURL, ownerId: i.FoundByUserID,
       isOpen: ['FOUND', 'RECEIVED', 'STORED', 'VERIFYING'].includes(i.Status)
