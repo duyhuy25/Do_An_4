@@ -28,9 +28,12 @@ import {
   User,
   ClassifiedPostType
 } from '../types';
+import { Pagination, useGridColumns, usePagination } from './Pagination';
 import { CreateClassifiedModal } from './CreateClassifiedModal';
 import { ClassifiedDetailModal } from './ClassifiedDetailModal';
 import { ReportViolationModal } from './ReportViolationModal';
+
+const CARD_ROWS_PER_PAGE = 2;
 
 interface ClassifiedPortalProps {
   posts: ClassifiedPost[];
@@ -104,6 +107,13 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
 
     return matchesSearch && matchesCategory && matchesLocation && matchesStatus;
   });
+
+  const { gridRef, columns, scrollToGrid } = useGridColumns();
+  const { rows: pagePosts, pager } = usePagination(
+    filteredPosts,
+    columns * CARD_ROWS_PER_PAGE,
+    `${search}|${selectedCategory}|${selectedLocation}|${selectedStatus}`
+  );
 
   const postTypeMeta = POST_TYPE_META;
 
@@ -283,8 +293,9 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
           </button>
         </div>
       ) : (
-        <div className="cards-grid">
-          {filteredPosts.map((post) => {
+        <>
+        <div className="cards-grid" ref={gridRef}>
+          {pagePosts.map((post) => {
             const typeInfo = postTypeMeta[post.PostType] || { label: post.PostType, icon: '📌', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.15)' };
             const effectivePhone = post.ContactPhone || post.UserPhone;
             const effectiveZalo = post.ContactZalo || effectivePhone;
@@ -491,6 +502,8 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
             );
           })}
         </div>
+        <Pagination {...pager} onChange={(p) => { pager.onChange(p); scrollToGrid(); }} />
+        </>
       )}
 
         </>
