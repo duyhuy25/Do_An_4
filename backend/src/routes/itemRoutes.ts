@@ -281,6 +281,49 @@ router.put('/items/:id/store', requireStaff, async (req: Request, res: Response)
   }
 });
 
+// PUT /items/:id/handover: người nhặt (đang tự giữ đồ) xác nhận đã trả đồ cho chủ, tin được ẩn khỏi danh sách.
+// Dùng trạng thái CLAIMED; RETURNED chỉ dành cho đồ có biên bản trao trả do nhân viên duyệt.
+router.put('/items/:id/handover', requireAuth, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const userId = req.authUser!.userId;
+
+  try {
+    const updated = await withTransaction(async (newRequest) => {
+      const update = await newRequest()
+        .input('ItemID', sql.Int, id)
+        .input('UserID', sql.Int, userId)
+        .query(`
+          UPDATE i
+          SET i.Status = 'CLAIMED', i.ReturnedAt = GETDATE(), i.UpdatedAt = GETDATE()
+          FROM Items i
+          INNER JOIN FoundReports fr ON fr.ItemID = i.ItemID
+          WHERE i.ItemID = @ItemID AND i.Status = 'FOUND'
+            AND fr.FoundByUserID = @UserID AND fr.Status = 'APPROVED'
+        `);
+      if (update.rowsAffected[0] === 0) return false;
+
+      await newRequest()
+        .input('ItemID', sql.Int, id)
+        .query(`
+          UPDATE FoundReports SET Status = 'CLOSED' WHERE ItemID = @ItemID;
+          UPDATE Claims
+          SET Status = 'CANCELLED', RejectionReason = N'Người nhặt đã trả đồ trực tiếp cho chủ.'
+          WHERE ItemID = @ItemID AND Status IN ('PENDING', 'VERIFYING');
+          UPDATE MatchSuggestions SET Status = 'REJECTED' WHERE ItemID = @ItemID AND Status = 'PENDING';
+        `);
+      return true;
+    });
+    if (!updated) {
+      return res.status(409).json({ message: 'Chỉ người nhặt đang tự giữ đồ mới được xác nhận, và tin phải đã được duyệt.' });
+    }
+
+    await addAuditLog('HANDOVER_ITEM', 'Items', id, userId, `Người nhặt xác nhận đã trả đồ #${id} cho chủ, ẩn tin`);
+    return res.json(await loadItem(id));
+  } catch (error) {
+    return res.status(500).json({ message: 'Không thể xác nhận đã trả đồ.', error: (error as Error).message });
+  }
+});
+
 // PUT /items/:id: cập nhật trạng thái hoặc kho lưu trữ của vật phẩm (Admin/Staff)
 router.put('/items/:id', requireStaff, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
