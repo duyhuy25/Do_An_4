@@ -87,7 +87,7 @@ export const ReportFoundModal: React.FC<ReportFoundModalProps> = ({
                     <span>👤 Tôi đang tự giữ đồ</span>
                   </div>
                   <p style={{ fontSize: '0.75rem', color: '#94a3b8', marginTop: '0.35rem', marginLeft: '1.4rem' }}>
-                    Trạng thái: <strong style={{ color: '#fbbf24' }}>FOUND</strong> (Tạm giữ, người mất có thể nhắn tin hẹn gặp trao trả).
+                    <strong style={{ color: '#fbbf24' }}>Bạn tạm giữ</strong> (người mất có thể nhắn tin hẹn gặp trao trả).
                   </p>
                 </div>
 
@@ -113,7 +113,7 @@ export const ReportFoundModal: React.FC<ReportFoundModalProps> = ({
                     <span>🏢 Đã bàn giao nộp vào kho</span>
                   </div>
                   <p style={{ fontSize: '0.75rem', color: '#94a3b8', marginTop: '0.35rem', marginLeft: '1.4rem' }}>
-                    Trạng thái: <strong style={{ color: '#34d399' }}>STORED</strong> (Đã nộp tại Phòng Bảo vệ / Quản trị trường).
+                    <strong style={{ color: '#34d399' }}>Lưu kho</strong> (đã nộp tại Phòng Bảo vệ / Quản trị trường).
                   </p>
                 </div>
               </div>
@@ -123,7 +123,7 @@ export const ReportFoundModal: React.FC<ReportFoundModalProps> = ({
               <div style={{ background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.3)', borderRadius: '8px', padding: '0.75rem 1rem', color: '#fbbf24', fontSize: '0.82rem', marginBottom: '1rem', display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                 <ShieldAlert size={18} style={{ flexShrink: 0 }} />
                 <div>
-                  <strong>Bạn đang tự giữ đồ (Status = 'FOUND'):</strong> Không cần chọn kho lưu trữ. Hệ thống sẽ hiển thị thông tin để chủ nhân nhắn tin hoặc liên hệ bạn đối chiếu trao trả, hoặc bạn có thể mang nộp cho Ban Bảo vệ sau.
+                  <strong>Bạn đang tự giữ đồ:</strong> Không cần chọn kho lưu trữ. Hệ thống sẽ hiển thị thông tin để chủ nhân nhắn tin hoặc liên hệ bạn đối chiếu trao trả, hoặc bạn có thể mang nộp cho Ban Bảo vệ sau.
                 </div>
               </div>
             ) : null}
@@ -234,11 +234,11 @@ export const ReportFoundModal: React.FC<ReportFoundModalProps> = ({
             <button type="submit" className="btn btn-emerald">
               {custodyType === 'FINDER' ? (
                 <>
-                  <Handshake size={16} /> Đăng Tin Báo Nhặt (Tự Giữ - FOUND)
+                  <Handshake size={16} /> Đăng Tin Báo Nhặt (Tự Giữ)
                 </>
               ) : (
                 <>
-                  <PackageCheck size={16} /> Báo Nhặt & Lưu Kho (STORED)
+                  <PackageCheck size={16} /> Báo Nhặt & Lưu Kho
                 </>
               )}
             </button>
