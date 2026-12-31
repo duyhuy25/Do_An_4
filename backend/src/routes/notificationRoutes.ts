@@ -1,8 +1,9 @@
-import { Router, Request, Response } from 'express';
+import { Request, Response } from 'express';
 import { sql, config } from '../config/db';
 import { requireAuth } from '../middleware/optionalAuth';
+import { createRouter, sendError } from '../utils/http';
 
-const router = Router();
+const router = createRouter();
 
 // GET /notifications: 50 thông báo mới nhất của người đang đăng nhập.
 // AgeSeconds do SQL Server tính nên không phụ thuộc múi giờ của trình duyệt.
@@ -20,7 +21,7 @@ router.get('/notifications', requireAuth, async (req: Request, res: Response) =>
       `);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải thông báo.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải thông báo.');
   }
 });
 
@@ -41,7 +42,7 @@ router.put('/notifications/read', requireAuth, async (req: Request, res: Respons
       `);
     return res.json({ success: true });
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể cập nhật thông báo.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể cập nhật thông báo.');
   }
 });
 
