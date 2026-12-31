@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { sql, config, addAuditLog, withTransaction } from '../config/db';
 import { uploadImages, removeUploadedFiles } from '../middleware/uploadImages';
 import { optionalAuth, requireAuth, requireStaff, isStaffRole } from '../middleware/optionalAuth';
+import { notifyUser } from '../services/notifications';
 
 const POST_TYPES = ['SELL', 'BUY', 'RENT', 'ROOMMATE', 'DELIVERY', 'SERVICES', 'HELP', 'FREE_GIVEAWAY'];
 const POST_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'IN_PROGRESS', 'SOLD', 'EXPIRED', 'CLOSED'];
@@ -357,7 +358,7 @@ router.put('/classified-posts/:id/status', requireAuth, async (req: Request, res
 
   try {
     const pool = await sql.connect(config);
-    const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT PostID, UserID, Status FROM ClassifiedPosts WHERE PostID = @PostID`);
+    const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT PostID, UserID, Status, Title, AssignedToUserID FROM ClassifiedPosts WHERE PostID = @PostID`);
     const post = postCheck.recordset[0];
     if (!post) {
       return res.status(404).json({ message: 'Không tìm thấy bài đăng rao vặt.' });
@@ -389,6 +390,15 @@ router.put('/classified-posts/:id/status', requireAuth, async (req: Request, res
       `);
 
     await addAuditLog('UPDATE_CLASSIFIED_STATUS', 'ClassifiedPosts', id, viewer.userId, `Cập nhật trạng thái rao vặt: ${Status}`);
+    if (['SOLD', 'CLOSED'].includes(Status) && post.Status === 'IN_PROGRESS' && post.AssignedToUserID && post.AssignedToUserID !== viewer.userId) {
+      await notifyUser({
+        userId: post.AssignedToUserID,
+        title: 'Đơn bạn nhận đã hoàn thành',
+        message: `Đơn "${post.Title}" đã được đánh dấu hoàn thành.`,
+        type: 'CLASSIFIED_COMPLETED',
+        relatedId: id
+      });
+    }
     return res.json(await loadPost(id));
   } catch (error) {
     return res.status(500).json({ message: 'Không thể cập nhật trạng thái tin rao vặt.', error: (error as Error).message });
@@ -429,7 +439,15 @@ router.put('/classified-posts/:id/assign', requireAuth, async (req: Request, res
     }
 
     await addAuditLog('ASSIGN_CLASSIFIED_POST', 'ClassifiedPosts', id, userId, `Sinh viên nhận việc/giao dịch cho bài #${id}`);
-    return res.json(await loadPost(id));
+    const assigned = await loadPost(id);
+    await notifyUser({
+      userId: assigned.UserID,
+      title: 'Có người nhận việc của bạn',
+      message: `${assigned.AssignedUserName}${assigned.AssignedUserPhone ? ` (SĐT ${assigned.AssignedUserPhone})` : ''} đã nhận đơn "${assigned.Title}". Hãy liên hệ để trao đổi.`,
+      type: 'CLASSIFIED_ASSIGNED',
+      relatedId: id
+    });
+    return res.json(assigned);
   } catch (error) {
     return res.status(500).json({ message: 'Không thể nhận việc/giao dịch.', error: (error as Error).message });
   }
@@ -442,7 +460,7 @@ router.put('/classified-posts/:id/cancel-assign', requireAuth, async (req: Reque
 
   try {
     const pool = await sql.connect(config);
-    const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT UserID, Status, AssignedToUserID FROM ClassifiedPosts WHERE PostID = @PostID`);
+    const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT cp.UserID, cp.Status, cp.AssignedToUserID, cp.Title, au.FullName AS AssignedUserName FROM ClassifiedPosts cp LEFT JOIN Users au ON au.UserID = cp.AssignedToUserID WHERE cp.PostID = @PostID`);
     const post = postCheck.recordset[0];
     if (!post) {
       return res.status(404).json({ message: 'Không tìm thấy bài đăng rao vặt.' });
@@ -467,6 +485,25 @@ router.put('/classified-posts/:id/cancel-assign', requireAuth, async (req: Reque
       `);
 
     await addAuditLog('CANCEL_ASSIGN_CLASSIFIED', 'ClassifiedPosts', id, viewer.userId, `Hủy nhận việc cho bài #${id}`);
+    // Báo cho những người liên quan, trừ người vừa bấm hủy.
+    if (viewer.userId !== post.UserID) {
+      await notifyUser({
+        userId: post.UserID,
+        title: 'Người nhận việc đã hủy',
+        message: `${post.AssignedUserName} không còn nhận đơn "${post.Title}".`,
+        type: 'CLASSIFIED_ASSIGN_CANCELLED',
+        relatedId: id
+      });
+    }
+    if (viewer.userId !== post.AssignedToUserID) {
+      await notifyUser({
+        userId: post.AssignedToUserID,
+        title: 'Bạn không còn nhận đơn này',
+        message: `Việc nhận đơn "${post.Title}" của bạn đã bị hủy.`,
+        type: 'CLASSIFIED_ASSIGN_CANCELLED',
+        relatedId: id
+      });
+    }
     return res.json({ message: 'Đã hủy nhận việc thành công.' });
   } catch (error) {
     return res.status(500).json({ message: 'Không thể hủy nhận việc.', error: (error as Error).message });
