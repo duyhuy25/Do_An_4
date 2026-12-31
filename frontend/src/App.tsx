@@ -6,6 +6,7 @@ import { UserPortal } from './components/UserPortal';
 import { ClassifiedPortal } from './components/ClassifiedPortal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthModal } from './components/AuthModal';
+import { ChatLauncher, ChatTarget } from './components/ChatLauncher';
 import { Footer } from './components/Footer';
 import { ExtraInfoPanel } from './components/ExtraInfoPanel';
 import {
@@ -66,6 +67,7 @@ export function App() {
 
   const [currentUser, setCurrentUser] = useState<User | null>(() => getStoredUser());
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [chatTarget, setChatTarget] = useState<ChatTarget | null>(null);
 
   // Dữ liệu đồ thất lạc
   const [categories, setCategories] = useState<Category[]>([]);
@@ -129,6 +131,7 @@ export function App() {
   };
 
   useEffect(() => {
+    setChatTarget(null);
     fetchData();
   }, [currentUser]);
 
@@ -393,6 +396,7 @@ export function App() {
                   onAddLostReport={handleAddLostReport}
                   onAddFoundReport={handleAddFoundReport}
                   onSubmitClaim={handleSubmitClaim}
+                  onOpenChat={(id, name) => setChatTarget({ id, name })}
                 />
               } />
               <Route path="*" element={<Navigate to="/users" replace />} />
@@ -408,6 +412,15 @@ export function App() {
       </div>
 
       {!isAdminRoute && <Footer />}
+
+      {currentUser && (
+        <ChatLauncher
+          key={currentUser.UserID}
+          currentUser={currentUser}
+          target={chatTarget}
+          onTargetChange={setChatTarget}
+        />
+      )}
 
       {showAuthModal && (
         <AuthModal
