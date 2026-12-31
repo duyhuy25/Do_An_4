@@ -7,9 +7,10 @@ interface ChatWidgetProps {
   recipientId: number | null;
   recipientName: string | null;
   onCloseChat: () => void;
+  onPartnerChange?: (partnerId: number | null) => void;
 }
 
-const ChatWidget: React.FC<ChatWidgetProps> = ({ currentUser, recipientId, recipientName, onCloseChat }) => {
+const ChatWidget: React.FC<ChatWidgetProps> = ({ currentUser, recipientId, recipientName, onCloseChat, onPartnerChange }) => {
   const [messages, setMessages] = useState<any[]>([]);
   const [inputText, setInputText] = useState('');
   const [conversations, setConversations] = useState<any[]>([]);
@@ -24,6 +25,11 @@ const ChatWidget: React.FC<ChatWidgetProps> = ({ currentUser, recipientId, recip
       setActivePartnerName(recipientName);
     }
   }, [recipientId, recipientName]);
+
+  // Báo cho nút hộp thư biết đang mở cuộc trò chuyện nào để không bật thông báo thừa.
+  useEffect(() => {
+    onPartnerChange?.(activePartnerId);
+  }, [activePartnerId, onPartnerChange]);
 
   const fetchMessages = async () => {
     if (!currentUser) return;
