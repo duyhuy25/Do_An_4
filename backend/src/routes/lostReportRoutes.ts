@@ -118,6 +118,40 @@ router.post('/lost-reports', requireAuth, uploadImages.array('images', 10), asyn
   }
 });
 
+// PUT /lost-reports/:id/complete: người đăng xác nhận đã nhận lại đồ, tin được ẩn khỏi danh sách
+router.put('/lost-reports/:id/complete', requireAuth, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const userId = req.authUser!.userId;
+
+  try {
+    const updated = await withTransaction(async (newRequest) => {
+      const update = await newRequest()
+        .input('LostReportID', sql.Int, id)
+        .input('UserID', sql.Int, userId)
+        .query(`
+          UPDATE LostReports
+          SET Status = 'FOUND', UpdatedAt = GETDATE()
+          WHERE LostReportID = @LostReportID AND UserID = @UserID AND Status = 'APPROVED'
+        `);
+      if (update.rowsAffected[0] === 0) return false;
+
+      // Đã tìm thấy đồ nên các gợi ý trùng khớp còn chờ không còn cần nữa.
+      await newRequest()
+        .input('LostReportID', sql.Int, id)
+        .query(`UPDATE MatchSuggestions SET Status = 'REJECTED' WHERE LostReportID = @LostReportID AND Status = 'PENDING'`);
+      return true;
+    });
+    if (!updated) {
+      return res.status(409).json({ message: 'Chỉ người đăng mới được hoàn tất tin, và tin phải đang hiển thị.' });
+    }
+
+    await addAuditLog('COMPLETE_LOST_REPORT', 'LostReports', id, userId, `Người đăng xác nhận đã nhận lại đồ, ẩn tin báo mất #${id}`);
+    return res.json(await loadLostReport(id));
+  } catch (error) {
+    return res.status(500).json({ message: 'Không thể hoàn tất tin báo mất.', error: (error as Error).message });
+  }
+});
+
 // PUT /lost-reports/:id/status: cập nhật trạng thái báo mất (Admin/Staff)
 router.put('/lost-reports/:id/status', requireStaff, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
