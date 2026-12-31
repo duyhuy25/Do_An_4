@@ -2,11 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import './styles.css';
 import { Navbar, PortalType } from './components/Navbar';
-import { UserPortal } from './components/UserPortal';
+import { LostFoundDetail, UserPortal } from './components/UserPortal';
 import { ClassifiedPortal } from './components/ClassifiedPortal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthModal } from './components/AuthModal';
 import { ChatLauncher, ChatTarget } from './components/ChatLauncher';
+import { ShareRef, buildShareCards } from './chatShare';
 import { Footer } from './components/Footer';
 import { ExtraInfoPanel } from './components/ExtraInfoPanel';
 import {
@@ -69,6 +70,7 @@ export function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(() => getStoredUser());
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [postToOpen, setPostToOpen] = useState<number | null>(null);
+  const [detailToOpen, setDetailToOpen] = useState<LostFoundDetail | null>(null);
   const [chatTarget, setChatTarget] = useState<ChatTarget | null>(null);
 
   // Dữ liệu đồ thất lạc
@@ -172,6 +174,31 @@ export function App() {
     if (portal === 'admin') navigate('/admin');
     else if (portal === 'classified') navigate('/classified');
     else navigate('/users');
+  };
+
+  // Bấm vào thẻ tin trong chat: mở đúng tin đó
+  const handleOpenShare = async (ref: ShareRef) => {
+    if (window.innerWidth < 900) setChatTarget(null); // màn hình hẹp: khung chat sẽ che nội dung
+    if (ref.kind === 'post') {
+      setPostToOpen(ref.id);
+      navigate('/classified');
+      return;
+    }
+    const detail: LostFoundDetail | null = ref.kind === 'lost'
+      ? await jsonOr<LostReport[]>(apiFetch('/lost-reports'), []).then((list) => {
+          const data = list.find((r) => r.LostReportID === ref.id);
+          return data ? { type: 'lost', data } : null;
+        })
+      : await jsonOr<Item[]>(apiFetch('/items'), []).then((list) => {
+          const data = list.find((i) => i.ItemID === ref.id);
+          return data ? { type: 'item', data } : null;
+        });
+    if (!detail) {
+      alert('Tin này không còn xem được.');
+      return;
+    }
+    setDetailToOpen(detail);
+    navigate('/users');
   };
 
   // Bấm vào thông báo: đơn giao việc thì mở đúng đơn, còn lại về trang đồ thất lạc.
@@ -425,6 +452,8 @@ export function App() {
                   onSubmitClaim={handleSubmitClaim}
                   onCompleteLostReport={handleCompleteLostReport}
                   onHandoverItem={handleHandoverItem}
+                  detailToOpen={detailToOpen}
+                  onDetailOpened={() => setDetailToOpen(null)}
                   onOpenChat={(id, name) => setChatTarget({ id, name })}
                 />
               } />
@@ -448,6 +477,9 @@ export function App() {
           currentUser={currentUser}
           target={chatTarget}
           onTargetChange={setChatTarget}
+          shareCards={buildShareCards(classifiedPosts, lostReports, items)}
+          onOpenShare={handleOpenShare}
+          onRefreshShares={fetchData}
         />
       )}
 
