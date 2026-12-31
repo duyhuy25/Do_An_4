@@ -12,6 +12,7 @@ import classifiedRoutes from './routes/classifiedRoutes';
 import messageRoutes from './routes/messageRoutes';
 import notificationRoutes from './routes/notificationRoutes';
 import dbRoutes from './routes/dbRoutes';
+import { errorHandler } from './utils/http';
 
 const app: Application = express();
 
@@ -36,5 +37,10 @@ app.get('/api', (req: Request, res: Response) => {
     database: 'SQL Server connection ready'
   });
 });
+
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ message: 'Không tìm thấy đường dẫn này.' });
+});
+app.use(errorHandler);
 
 export default app;
