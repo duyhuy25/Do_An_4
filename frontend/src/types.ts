@@ -250,3 +250,12 @@ export interface ClassifiedPost {
   Comments?: ClassifiedComment[];
 }
 
+export interface AppNotification {
+  NotificationID: number;
+  Title: string;
+  Message: string;
+  NotificationType?: string | null;
+  RelatedID?: number | null;
+  IsRead: boolean;
+  AgeSeconds: number;
+}
