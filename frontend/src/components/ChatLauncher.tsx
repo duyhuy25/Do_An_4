@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { MessageCircle, X } from 'lucide-react';
 import ChatWidget from './ChatWidget';
 import { apiFetch } from '../api';
+import { ShareCard, ShareRef, messagePreview } from '../chatShare';
 import { User } from '../types';
 
 export interface ChatTarget {
@@ -13,6 +14,9 @@ interface ChatLauncherProps {
   currentUser: User;
   target: ChatTarget | null; // null = đang đóng
   onTargetChange: (target: ChatTarget | null) => void;
+  shareCards: ShareCard[];
+  onOpenShare: (ref: ShareRef) => void;
+  onRefreshShares: () => void;
 }
 
 interface IncomingMessage {
@@ -28,7 +32,7 @@ const POLL_MS = 4000;
 const TOAST_MS = 7000;
 
 // Nút hộp thư: số tin chưa đọc, thông báo nổi khi có tin mới và cửa sổ chat.
-export const ChatLauncher: React.FC<ChatLauncherProps> = ({ currentUser, target, onTargetChange }) => {
+export const ChatLauncher: React.FC<ChatLauncherProps> = ({ currentUser, target, onTargetChange, shareCards, onOpenShare, onRefreshShares }) => {
   const [unread, setUnread] = useState(0);
   const [toast, setToast] = useState<IncomingMessage | null>(null);
   const lastSeenId = useRef<number | null>(null);
@@ -112,7 +116,7 @@ export const ChatLauncher: React.FC<ChatLauncherProps> = ({ currentUser, target,
             <span className="chat-toast-avatar">{toast.SenderName.charAt(0)}</span>
             <span className="chat-toast-text">
               <strong>Tin nhắn mới từ {toast.SenderName}</strong>
-              <span>{toast.Content}</span>
+              <span>{messagePreview(toast.Content)}</span>
             </span>
           </button>
           <button type="button" className="chat-toast-close" onClick={() => setToast(null)} aria-label="Đóng thông báo">
@@ -141,6 +145,9 @@ export const ChatLauncher: React.FC<ChatLauncherProps> = ({ currentUser, target,
           recipientName={target.name}
           onPartnerChange={handlePartnerChange}
           onCloseChat={closeChat}
+          shareCards={shareCards}
+          onOpenShare={onOpenShare}
+          onRefreshShares={onRefreshShares}
         />
       )}
     </>
