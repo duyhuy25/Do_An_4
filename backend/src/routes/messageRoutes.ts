@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { sql, config } from '../config/db';
 import { requireAuth } from '../middleware/optionalAuth';
-import { createRouter, readText, sendError } from '../utils/http';
+import { createRouter, readId, sendError } from '../utils/http';
 
 const router = createRouter();
 
@@ -32,7 +32,7 @@ router.get('/messages', requireAuth, async (req: Request, res: Response) => {
 // POST /messages: gửi tin nhắn mới (người gửi luôn là người đang đăng nhập)
 router.post('/messages', requireAuth, async (req: Request, res: Response) => {
   const senderId = req.authUser!.userId;
-  const receiverId = Number(req.body.ReceiverID);
+  const receiverId = readId(req.body.ReceiverID, 'Người nhận');
   const content = typeof req.body.Content === 'string' ? req.body.Content.trim() : '';
 
   if (!receiverId || !content) {
@@ -71,7 +71,7 @@ router.post('/messages', requireAuth, async (req: Request, res: Response) => {
 
 // PUT /messages/read: đánh dấu đã đọc các tin mà đối tác (SenderID) gửi cho người đang đăng nhập
 router.put('/messages/read', requireAuth, async (req: Request, res: Response) => {
-  const partnerId = Number(req.body.SenderID);
+  const partnerId = readId(req.body.SenderID, 'Người gửi');
   if (!partnerId) {
     return res.status(400).json({ message: 'Thiếu người gửi.' });
   }
