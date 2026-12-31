@@ -1,4 +1,5 @@
 import { sql, config } from '../config/db';
+import { notifyUser } from './notifications';
 
 /**
  * Tạo gợi ý trùng khớp giữa báo mất (đã duyệt) và đồ nhặt được (đã xác minh).
@@ -42,6 +43,7 @@ export async function generateMatchSuggestions(filter: { itemId?: number; lostRe
           )
       )
       INSERT INTO MatchSuggestions (LostReportID, ItemID, MatchScore, Reason, Status, CreatedAt)
+      OUTPUT INSERTED.LostReportID, INSERTED.ItemID
       SELECT LostReportID, ItemID,
              50 + SameLocation * 30
                 + CASE WHEN DaysApart <= 3 THEN 20 WHEN DaysApart <= 14 THEN 10 ELSE 0 END,
@@ -51,5 +53,20 @@ export async function generateMatchSuggestions(filter: { itemId?: number; lostRe
              'PENDING', SYSDATETIME()
       FROM Candidates
     `);
-  return result.rowsAffected[0] ?? 0;
+
+  // Báo cho chủ bài báo mất, mỗi bài một thông báo dù có nhiều món khớp.
+  const lostReportIds = [...new Set(result.recordset.map((row) => row.LostReportID as number))];
+  for (const lostReportId of lostReportIds) {
+    const owner = (await pool.request().input('LostReportID', sql.Int, lostReportId)
+      .query('SELECT UserID, Title FROM LostReports WHERE LostReportID = @LostReportID')).recordset[0];
+    const count = result.recordset.filter((row) => row.LostReportID === lostReportId).length;
+    await notifyUser({
+      userId: owner.UserID,
+      title: 'Tìm thấy món đồ có thể là của bạn',
+      message: `Có ${count} món đồ khớp với bài "${owner.Title}". Xem trong mục Gợi Ý Trùng Khớp.`,
+      type: 'MATCH_FOUND',
+      relatedId: lostReportId
+    });
+  }
+  return result.recordset.length;
 }
