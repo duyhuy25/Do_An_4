@@ -10,6 +10,8 @@ import {
   Clock,
   MessageSquare,
   Eye,
+  EyeOff,
+  Trash2,
   Phone,
   Handshake,
   CheckCircle,
@@ -41,13 +43,14 @@ interface ClassifiedPortalProps {
   locations: Location[];
   currentUser: User | null;
   onOpenAuth: () => void;
-  onCreatePost: (data: any) => Promise<void> | void;
-  onAssignPost: (postId: number) => Promise<void> | void;
-  onCancelAssignPost: (postId: number) => Promise<void> | void;
-  onUpdateStatus: (postId: number, status: string) => Promise<void> | void;
-  onAddComment: (postId: number, commentText: string) => Promise<void> | void;
-  onDeleteComment: (postId: number, commentId: number) => Promise<void> | void;
-  onReportPost: (postId: number, data: { reason: string; detailedReason: string }) => Promise<void> | void;
+  onCreatePost: (data: any) => Promise<boolean>;
+  onAssignPost: (postId: number) => Promise<unknown> | void;
+  onCancelAssignPost: (postId: number) => Promise<unknown> | void;
+  onUpdateStatus: (postId: number, status: string) => Promise<boolean>;
+  onDeletePost: (postId: number) => Promise<boolean>;
+  onAddComment: (postId: number, commentText: string) => Promise<unknown> | void;
+  onDeleteComment: (postId: number, commentId: number) => Promise<unknown> | void;
+  onReportPost: (postId: number, data: { reason: string; detailedReason: string }) => Promise<unknown> | void;
   onRefreshData?: () => void;
   postToOpen: number | null; // đơn cần mở ngay khi bấm từ thông báo
   onPostOpened: () => void;
@@ -64,6 +67,7 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
   onAssignPost,
   onCancelAssignPost,
   onUpdateStatus,
+  onDeletePost,
   onAddComment,
   onDeleteComment,
   onReportPost,
@@ -75,7 +79,7 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedLocation, setSelectedLocation] = useState<string>('ALL');
-  const [selectedStatus, setSelectedStatus] = useState<string>('ALL');
+  const [selectedStatus, setSelectedStatus] = useState<string>('ACTIVE_ONLY');
 
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [selectedDetailPost, setSelectedDetailPost] = useState<ClassifiedPost | null>(null);
@@ -113,7 +117,8 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
 
     let matchesStatus = true;
     if (selectedStatus === 'ACTIVE_ONLY') {
-      matchesStatus = p.Status === 'APPROVED' || p.Status === 'IN_PROGRESS';
+      // Bài của mình đang chờ duyệt vẫn hiện để người đăng biết đã gửi thành công.
+      matchesStatus = p.Status === 'APPROVED' || p.Status === 'IN_PROGRESS' || (p.Status === 'PENDING' && p.UserID === currentUser?.UserID);
     } else if (selectedStatus === 'IN_PROGRESS') {
       matchesStatus = p.Status === 'IN_PROGRESS';
     } else if (selectedStatus === 'MY_POSTS') {
@@ -144,6 +149,51 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
   // Open detail with fresh reference
   const handleOpenDetail = (post: ClassifiedPost) => {
     setSelectedDetailPost(post);
+    // Danh sách không kèm bình luận và đủ ảnh nên tải thêm chi tiết.
+    apiFetch(`/classified-posts/${post.PostID}`)
+      .then(async (res) => {
+        if (!res.ok) return;
+        const detail = await res.json();
+        setSelectedDetailPost((current) => (current?.PostID === post.PostID ? detail : current));
+      })
+      .catch((err) => console.error(err));
+  };
+
+  const handleHidePost = async (post: ClassifiedPost) => {
+    if (!window.confirm(`Ẩn bài "${post.Title}"? Người khác sẽ không thấy bài nữa. Bạn xem lại trong "Đơn do tôi đăng"; muốn hiện lại thì bài cần được duyệt lại.`)) return;
+    if (await onUpdateStatus(post.PostID, 'CLOSED')) setSelectedDetailPost(null);
+  };
+
+  const handleRelistPost = async (post: ClassifiedPost) => {
+    if (!window.confirm(`Hiện lại bài "${post.Title}"? Bài sẽ hiển thị sau khi được duyệt.`)) return;
+    if (await onUpdateStatus(post.PostID, 'PENDING')) setSelectedDetailPost(null);
+  };
+
+  const handleDeletePost = async (post: ClassifiedPost) => {
+    if (!window.confirm(`Xóa hẳn bài "${post.Title}" cùng ảnh và bình luận? Việc này không hoàn tác được.`)) return;
+    if (await onDeletePost(post.PostID)) setSelectedDetailPost(null);
+  };
+
+  // Nút dành cho người đăng, dùng chung cho thẻ bài và trang chi tiết.
+  const renderAuthorActions = (post: ClassifiedPost) => {
+    if (!currentUser || post.UserID !== currentUser.UserID || post.AssignedToUserID) return null;
+    return (
+      <>
+        {['PENDING', 'APPROVED'].includes(post.Status) && (
+          <button className="btn btn-secondary btn-sm" onClick={() => handleHidePost(post)}>
+            <EyeOff size={14} /> Ẩn bài
+          </button>
+        )}
+        {post.Status === 'CLOSED' && (
+          <button className="btn btn-secondary btn-sm" onClick={() => handleRelistPost(post)}>
+            <Eye size={14} /> Hiện lại
+          </button>
+        )}
+        <button className="btn btn-secondary btn-sm" style={{ color: '#f87171' }} onClick={() => handleDeletePost(post)}>
+          <Trash2 size={14} /> Xóa bài
+        </button>
+      </>
+    );
   };
 
   return (
@@ -154,6 +204,7 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
           post={selectedDetailPost}
           currentUser={currentUser}
           onClose={() => setSelectedDetailPost(null)}
+          authorActions={renderAuthorActions(selectedDetailPost)}
           onOpenAuth={onOpenAuth}
           onOpenChat={onOpenChat}
           onAssignPost={async (id) => {
@@ -278,11 +329,11 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
           value={selectedStatus}
           onChange={(e) => setSelectedStatus(e.target.value)}
         >
-          <option value="ACTIVE_ONLY">⚡ Tin đang mở & giao dịch</option>
+          <option value="ACTIVE_ONLY">⚡ Đang mở & đang thực hiện</option>
           <option value="ALL">📋 Tất cả trạng thái</option>
           <option value="IN_PROGRESS">🤝 Đang thực hiện</option>
           {currentUser && <option value="MY_POSTS">👤 Đơn do tôi đăng</option>}
-          <option value="SOLD_EXPIRED">⏳ Đã hoàn thành / Hết hạn</option>
+          {currentUser && <option value="SOLD_EXPIRED">⏳ Đã kết thúc / Đã ẩn</option>}
         </select>
       </div>
 
@@ -370,7 +421,9 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
                        post.Status === 'PENDING' ? 'Chờ duyệt' :
                        post.Status === 'IN_PROGRESS' ? 'Đang thực hiện' :
                        post.Status === 'SOLD' ? 'Đã hoàn thành' :
-                       post.Status === 'EXPIRED' ? 'Hết hạn' : post.Status}
+                       post.Status === 'EXPIRED' ? 'Hết hạn' :
+                       post.Status === 'REJECTED' ? 'Bị từ chối' :
+                       post.AssignedToUserID ? 'Đã hoàn thành' : 'Đã ẩn'}
                     </span>
                   </div>
 
@@ -515,6 +568,7 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
                       </a>
                     )}
                   </div>
+                  <div style={{ display: 'flex', gap: '0.4rem', marginTop: '0.4rem' }}>{renderAuthorActions(post)}</div>
                 </div>
               </div>
             );
