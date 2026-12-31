@@ -919,3 +919,18 @@ textarea.form-control {
 .chat-toast-text > span { color: var(--text-secondary); }
 .chat-toast-close { padding: .7rem; border: none; background: transparent; color: var(--text-secondary); cursor: pointer; }
 @keyframes chat-toast-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+
+/* Notification bell */
+.notif { position: relative; }
+.notif-button { position: relative; }
+.notif-panel { position: absolute; top: calc(100% + 10px); right: 0; width: 340px; max-width: calc(100vw - 32px); background: #1e293b; border: 1px solid #334155; border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,.5); overflow: hidden; }
+.notif-panel-header { display: flex; justify-content: space-between; align-items: center; padding: .75rem 1rem; border-bottom: 1px solid #334155; }
+.notif-panel-header button { border: none; background: transparent; color: #38bdf8; font: inherit; font-size: .78rem; cursor: pointer; }
+.notif-list { max-height: 380px; overflow-y: auto; }
+.notif-item { width: 100%; display: flex; flex-direction: column; gap: 3px; padding: .75rem 1rem; border: none; border-bottom: 1px solid rgba(255,255,255,.06); border-left: 3px solid transparent; background: transparent; color: var(--text-primary); font: inherit; font-size: .83rem; text-align: left; cursor: pointer; }
+.notif-item:hover { background: rgba(255,255,255,.05); }
+.notif-item.unread { border-left-color: #38bdf8; background: rgba(56,189,248,.08); }
+.notif-item span, .notif-item small { color: var(--text-secondary); }
+.notif-empty { padding: 1.5rem 1rem; text-align: center; color: var(--text-secondary); font-size: .85rem; }
+.chat-toast.notif-toast { top: 88px; bottom: auto; width: 360px; }
+.notif-toast .chat-toast-text > span { white-space: normal; }
