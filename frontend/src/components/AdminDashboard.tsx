@@ -70,6 +70,19 @@ interface AdminDashboardProps {
   onResolveReport?: (id: number, status: string, resolution: string) => void;
 }
 
+const LOST_STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', REJECTED: 'Đã từ chối', FOUND: 'Đã tìm thấy', CLOSED: 'Đã ẩn'
+};
+
+// Nhật ký lưu mã trạng thái của hệ thống; đổi sang tiếng Việt khi hiển thị.
+const STATUS_WORDS: Record<string, string> = {
+  PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', REJECTED: 'Từ chối', PROCESSING: 'Đang xử lý', RESOLVED: 'Đã xử lý',
+  VERIFYING: 'Đang xác minh', RECEIVED: 'Đã tiếp nhận', STORED: 'Lưu kho', FOUND: 'Đã tìm thấy', RETURNED: 'Đã trao trả',
+  IN_PROGRESS: 'Đang thực hiện', SOLD: 'Đã bán', EXPIRED: 'Hết hạn', CANCELLED: 'Đã hủy', CLOSED: 'Đã đóng'
+};
+const translateStatusCodes = (text?: string | null) =>
+  (text || '').replace(/\b[A-Z][A-Z_]+\b/g, (word) => STATUS_WORDS[word] || word);
+
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   stats,
   lostReports,
@@ -147,10 +160,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   return (
     
     
-    <div style={{ display: 'flex', minHeight: '100vh', width: '100vw', background: '#0b1120', color: '#f8fafc' }}>
+    <div className="admin-layout" style={{ display: 'flex', minHeight: '100vh', width: '100vw', background: '#0b1120', color: '#f8fafc' }}>
 
       {/* SIDEBAR */}
-      <aside style={{ width: '260px', background: '#111827', borderRight: '1px solid rgba(255,255,255,0.05)', padding: '1.5rem 1rem', display: 'flex', flexDirection: 'column' }}>
+      <aside className="admin-sidebar" style={{ width: '260px', background: '#111827', borderRight: '1px solid rgba(255,255,255,0.05)', padding: '1.5rem 1rem', display: 'flex', flexDirection: 'column' }}>
         <div style={{ marginBottom: '2rem', padding: '0 0.5rem' }}>
           <h2 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#fff', letterSpacing: '0.5px' }}>CAMPUS / ADMIN</h2>
           <p style={{ color: '#818cf8', fontSize: '0.75rem', fontWeight: 700, marginTop: '4px', textTransform: 'uppercase' }}>Quản trị hệ thống</p>
@@ -226,7 +239,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
 
       {/* MAIN CONTENT */}
-      <main style={{ flex: 1, padding: '2rem 3rem', height: '100vh', overflowY: 'auto' }}>
+      <main className="admin-main" style={{ flex: 1, padding: '2rem 3rem', height: '100vh', overflowY: 'auto' }}>
 
       {/* Các widget thống kê */}
       <div className="stats-grid" style={{ marginBottom: '2rem' }}>
@@ -311,7 +324,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <td>{new Date(r.LostDate).toLocaleDateString('vi-VN')}</td>
                   <td>
                     <span className={`table-badge badge-status-${r.Status.toLowerCase()}`}>
-                      {r.Status === 'APPROVED' ? 'Đã duyệt' : r.Status === 'PENDING' ? 'Chờ duyệt' : r.Status}
+                      {LOST_STATUS_LABELS[r.Status] || r.Status}
                     </span>
                   </td>
                   <td>
@@ -568,6 +581,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                              post.Status === 'IN_PROGRESS' ? 'Đang giao dịch' :
                              post.Status === 'SOLD' ? 'Đã bán' :
                              post.Status === 'EXPIRED' ? 'Hết hạn' :
+                             post.Status === 'CLOSED' ? 'Đã đóng' :
                              post.Status === 'REJECTED' ? 'Đã từ chối' : post.Status}
                           </span>
                         </td>
@@ -907,7 +921,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* TAB 6: QUẢN LÝ DANH MỤC VÀ ĐỊA ĐIỂM */}
       {activeTab === 'config' && (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1.25rem' }}>
+        <div className="admin-config-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1.25rem' }}>
           {/* Categories Card (Lost & Found) */}
           <div className="filter-card" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
             <h3 style={{ fontSize: '1rem', fontWeight: 800, marginBottom: '0.8rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
@@ -1088,7 +1102,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span style={{ fontWeight: 700, color: '#38bdf8' }}>{log.Action}</span>
                   </td>
                   <td>{log.EntityName}</td>
-                  <td>{log.Details}</td>
+                  <td>{translateStatusCodes(log.Details)}</td>
                   <td>{new Date(log.CreatedAt).toLocaleString('vi-VN')}</td>
                 </tr>
               ))}
@@ -1131,7 +1145,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
               </div>
               <p style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '0.5rem' }}>
-                * Khi bấm xác nhận, hệ thống sẽ tự động cập nhật trạng thái món đồ thành <strong>RETURNED</strong> (Đã trao trả) và ghi nhận vào sổ theo dõi bàn giao (Bảng Returns).
+                * Khi bấm xác nhận, hệ thống sẽ tự động cập nhật trạng thái món đồ thành <strong>Đã trao trả</strong> và ghi nhận vào sổ theo dõi bàn giao (Bảng Returns).
               </p>
               </>)}
             </div>
