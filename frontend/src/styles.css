@@ -897,3 +897,25 @@ textarea.form-control {
     text-transform: uppercase;
     white-space: nowrap;
   }
+
+/* Pagination */
+.cards-grid { scroll-margin-top: 90px; }
+.pagination { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .5rem; padding: 1.25rem .5rem; }
+.page-btn { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 34px; padding: 0 .4rem; border: 1px solid #475569; border-radius: 999px; background: transparent; color: var(--text-primary); font: inherit; font-size: .875rem; cursor: pointer; transition: var(--transition); }
+.page-btn:hover:not(:disabled):not(.active) { border-color: var(--accent-emerald); color: var(--accent-emerald); }
+.page-btn.active { background: #4fb96b; border-color: #4fb96b; color: #fff; font-weight: 700; }
+.page-btn:disabled { opacity: .35; cursor: not-allowed; }
+.page-ellipsis { color: var(--text-secondary); padding: 0 .25rem; }
+
+/* Chat: launcher, unread badge, new message notice */
+.chat-launcher { position: fixed; bottom: 20px; right: 20px; z-index: 9998; width: 50px; height: 50px; display: flex; align-items: center; justify-content: center; border: none; border-radius: 50%; background: #38bdf8; color: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.3); cursor: pointer; }
+.chat-unread-badge { position: absolute; top: -5px; right: -5px; min-width: 22px; height: 22px; padding: 0 5px; display: flex; align-items: center; justify-content: center; border: 2px solid var(--bg-main); border-radius: 999px; background: #ef4444; color: #fff; font-size: .7rem; font-weight: 800; }
+.chat-toast { position: fixed; bottom: 82px; right: 20px; z-index: 10000; width: 320px; max-width: calc(100vw - 40px); display: flex; align-items: flex-start; background: #1e293b; border: 1px solid #38bdf8; border-radius: 12px; box-shadow: 0 10px 25px rgba(0,0,0,.5); animation: chat-toast-in .25s ease-out; }
+.chat-toast.above-chat { bottom: 480px; }
+.chat-toast-body { flex: 1; min-width: 0; display: flex; align-items: center; gap: .7rem; padding: .8rem 0 .8rem .9rem; border: none; background: transparent; color: var(--text-primary); font: inherit; text-align: left; cursor: pointer; }
+.chat-toast-avatar { flex: none; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 50%; background: #38bdf8; color: #fff; font-weight: 700; }
+.chat-toast-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: .82rem; }
+.chat-toast-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-toast-text > span { color: var(--text-secondary); }
+.chat-toast-close { padding: .7rem; border: none; background: transparent; color: var(--text-secondary); cursor: pointer; }
+@keyframes chat-toast-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
