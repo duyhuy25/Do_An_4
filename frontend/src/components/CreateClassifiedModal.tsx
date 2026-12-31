@@ -7,7 +7,7 @@ interface CreateClassifiedModalProps {
   categories: ClassifiedCategory[];
   locations: Location[];
   onClose: () => void;
-  onSubmit: (data: any) => Promise<void> | void;
+  onSubmit: (data: any) => Promise<boolean>;
 }
 
 export const CreateClassifiedModal: React.FC<CreateClassifiedModalProps> = ({
@@ -56,7 +56,7 @@ export const CreateClassifiedModal: React.FC<CreateClassifiedModalProps> = ({
 
     try {
       setIsSubmitting(true);
-      await onSubmit({
+      const sent = await onSubmit({
         Title: title.trim(),
         PostType: postType,
         ClassifiedCategoryID: Number(categoryId),
@@ -69,7 +69,7 @@ export const CreateClassifiedModal: React.FC<CreateClassifiedModalProps> = ({
         Description: description.trim(),
         images
       });
-      onClose();
+      if (sent) onClose(); // gửi lỗi thì giữ nguyên nội dung đã nhập
     } catch (err: any) {
       setErrorMsg(err?.message || 'Có lỗi xảy ra khi đăng tin. Vui lòng thử lại.');
     } finally {
