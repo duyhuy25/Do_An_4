@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import { sql, config } from '../config/db';
 import { requireAuth } from '../middleware/optionalAuth';
-import { createRouter, sendError } from '../utils/http';
+import { createRouter, readId, sendError } from '../utils/http';
 
 const router = createRouter();
 
@@ -27,7 +27,7 @@ router.get('/notifications', requireAuth, async (req: Request, res: Response) =>
 
 // PUT /notifications/read: đánh dấu đã đọc một thông báo (NotificationID) hoặc tất cả nếu không truyền
 router.put('/notifications/read', requireAuth, async (req: Request, res: Response) => {
-  const notificationId = Number(req.body?.NotificationID) || null;
+  const notificationId = readId(req.body?.NotificationID, 'Thông báo');
 
   try {
     const pool = await sql.connect(config);
