@@ -78,6 +78,8 @@ export interface Item {
   FinderPhone?: string;
   FinderEmail?: string;
   FoundReportStatus?: string;
+  AwaitingHandover?: boolean; // đã xác minh chủ, chờ chủ đồ xác nhận đã nhận
+  HasHiddenFeatures?: boolean; // có đặc điểm nhận dạng nhưng chỉ nhân viên và người nhặt được xem
 }
 
 export interface FoundReport {
@@ -129,6 +131,10 @@ export interface Claim {
   ReturnDate?: string;
   ReturnMethod?: string;
   ReturnNotes?: string;
+  FoundByUserID?: number;
+  FinderName?: string;
+  FinderPhone?: string;
+  AwaitingHandover?: boolean; // đã duyệt, chờ chủ đồ xác nhận đã nhận
 }
 
 export interface MatchSuggestion {
