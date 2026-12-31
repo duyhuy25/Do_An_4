@@ -110,7 +110,8 @@ router.get('/storage-locations', async (req: Request, res: Response) => {
 router.delete('/categories/:id', requireStaff, async (req: Request, res: Response) => {
   try {
     const pool = await sql.connect(config);
-    await pool.request().input('CategoryID', sql.Int, Number(req.params.id)).query('UPDATE Categories SET IsActive = 0 WHERE CategoryID = @CategoryID');
+    const update = await pool.request().input('CategoryID', sql.Int, Number(req.params.id)).query('UPDATE Categories SET IsActive = 0 WHERE CategoryID = @CategoryID AND IsActive = 1');
+    if (update.rowsAffected[0] === 0) return res.status(404).json({ message: 'Không tìm thấy danh mục.' });
     await addAuditLog('DELETE_CATEGORY', 'Categories', Number(req.params.id), req.authUser!.userId, 'Xóa danh mục');
     res.json({ success: true });
   } catch (error) {
@@ -123,7 +124,8 @@ router.delete('/categories/:id', requireStaff, async (req: Request, res: Respons
 router.delete('/locations/:id', requireStaff, async (req: Request, res: Response) => {
   try {
     const pool = await sql.connect(config);
-    await pool.request().input('LocationID', sql.Int, Number(req.params.id)).query('UPDATE Locations SET IsActive = 0 WHERE LocationID = @LocationID');
+    const update = await pool.request().input('LocationID', sql.Int, Number(req.params.id)).query('UPDATE Locations SET IsActive = 0 WHERE LocationID = @LocationID AND IsActive = 1');
+    if (update.rowsAffected[0] === 0) return res.status(404).json({ message: 'Không tìm thấy địa điểm.' });
     await addAuditLog('DELETE_LOCATION', 'Locations', Number(req.params.id), req.authUser!.userId, 'Xóa địa điểm');
     res.json({ success: true });
   } catch (error) {
