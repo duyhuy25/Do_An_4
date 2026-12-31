@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { Request, Response } from 'express';
 import { sql, config, addAuditLog, withTransaction } from '../config/db';
-import { uploadImages, removeUploadedFiles } from '../middleware/uploadImages';
+import { uploadImages, removeUploadedFiles, removeStoredImages } from '../middleware/uploadImages';
 import { optionalAuth, requireAuth, requireStaff, isStaffRole } from '../middleware/optionalAuth';
 import { generateMatchSuggestions } from '../services/matching';
 import { notifyUser } from '../services/notifications';
@@ -56,7 +56,8 @@ router.get('/items', optionalAuth, async (req: Request, res: Response) => {
 
     // Tin báo nhặt chưa duyệt hoặc bị từ chối chỉ hiển thị với chính người đăng hoặc Admin/Staff
     if (!isStaffRole(req.authUser?.roleId)) {
-      query += ` AND (fr.FoundReportID IS NULL OR fr.Status IN ('APPROVED', 'RECEIVED', 'CLOSED')`;
+      // Tin CLOSED mà đồ vẫn FOUND nghĩa là người nhặt đã ẩn tin.
+      query += ` AND (fr.FoundReportID IS NULL OR fr.Status IN ('APPROVED', 'RECEIVED') OR (fr.Status = 'CLOSED' AND i.Status <> 'FOUND')`;
       if (req.authUser) {
         query += ` OR fr.FoundByUserID = @viewerUserId`;
         request.input('viewerUserId', sql.Int, req.authUser.userId);
@@ -66,15 +67,15 @@ router.get('/items', optionalAuth, async (req: Request, res: Response) => {
 
     if (search) {
       query += ` AND (LOWER(i.ItemName) LIKE '%' + LOWER(@search) + '%' OR LOWER(i.Description) LIKE '%' + LOWER(@search) + '%' ${isStaffRole(req.authUser?.roleId) ? `OR LOWER(i.IdentifyingFeatures) LIKE '%' + LOWER(@search) + '%'` : ''} OR LOWER(i.TrackingCode) LIKE '%' + LOWER(@search) + '%')`;
-      request.input('search', sql.NVarChar(200), search.toString());
+      request.input('search', sql.NVarChar(200), search.toString().slice(0, 200));
     }
     if (categoryId) {
       query += ` AND i.CategoryID = @categoryId`;
-      request.input('categoryId', sql.Int, Number(categoryId));
+      request.input('categoryId', sql.Int, readId(categoryId, 'Danh mục'));
     }
     if (locationId) {
       query += ` AND i.LocationID = @locationId`;
-      request.input('locationId', sql.Int, Number(locationId));
+      request.input('locationId', sql.Int, readId(locationId, 'Địa điểm'));
     }
     if (status) {
       query += ` AND i.Status = @status`;
@@ -308,7 +309,7 @@ router.put('/items/:id/store', requireStaff, async (req: Request, res: Response)
           SET Status = 'RECEIVED',
               ApprovedBy = ISNULL(ApprovedBy, @StaffID),
               ApprovedAt = ISNULL(ApprovedAt, GETDATE())
-          WHERE ItemID = @ItemID AND Status IN ('PENDING', 'APPROVED')
+          WHERE ItemID = @ItemID AND Status IN ('PENDING', 'APPROVED', 'CLOSED')
         `);
 
       return (await newRequest().input('ItemID', sql.Int, id).query(`
@@ -405,6 +406,90 @@ router.put('/items/:id/handover', requireAuth, async (req: Request, res: Respons
     return res.json(item);
   } catch (error) {
     return sendError(res, error, 'Không thể xác nhận đã trả đồ.');
+  }
+});
+
+// Khóa món đồ và kiểm tra người nhặt có được ẩn / xóa tin không.
+async function lockOwnFoundItem(newRequest: () => sql.Request, itemId: number, userId: number) {
+  const item = (await newRequest().input('ItemID', sql.Int, itemId).query(`
+    SELECT i.ItemName, i.Status, fr.FoundReportID, fr.FoundByUserID, fr.Status AS FoundReportStatus,
+           (SELECT COUNT(*) FROM Claims c WHERE c.ItemID = i.ItemID AND c.Status IN ('PENDING', 'VERIFYING')) + CASE WHEN ${AWAITING_HANDOVER} THEN 1 ELSE 0 END AS OpenClaims,
+           (SELECT COUNT(*) FROM Claims c WHERE c.ItemID = i.ItemID) AS AllClaims,
+           (SELECT COUNT(*) FROM Reports r WHERE (r.ItemID = i.ItemID OR r.FoundReportID = fr.FoundReportID) AND r.Status IN ('PENDING', 'PROCESSING')) AS OpenReports
+    FROM Items i WITH (UPDLOCK, HOLDLOCK)
+    INNER JOIN FoundReports fr WITH (UPDLOCK) ON fr.ItemID = i.ItemID
+    WHERE i.ItemID = @ItemID
+  `)).recordset[0];
+  if (!item) throw new HttpError(404, 'Không tìm thấy vật phẩm.');
+  if (item.FoundByUserID !== userId) throw new HttpError(403, 'Chỉ người đăng tin mới được ẩn hoặc xóa tin.');
+  // Tin bị từ chối thì kho chưa từng nhận đồ, nên không tính là đồ trong kho.
+  if (item.Status !== 'FOUND' && item.FoundReportStatus !== 'REJECTED') {
+    throw new HttpError(409, 'Đồ đã nộp vào kho hoặc đã trao trả nên không thể ẩn hoặc xóa tin.');
+  }
+  if (item.OpenClaims > 0) {
+    throw new HttpError(409, 'Đang có người xin nhận món đồ này nên chưa thể ẩn hoặc xóa tin. Hãy chờ nhân viên xử lý.');
+  }
+  return item;
+}
+
+// PUT /items/:id/visibility: người nhặt ẩn tin (báo nhặt CLOSED, đồ vẫn FOUND) hoặc hiện lại (chờ duyệt lại)
+router.put('/items/:id/visibility', requireAuth, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const userId = req.authUser!.userId;
+  const { Hidden } = req.body;
+  if (typeof Hidden !== 'boolean') return res.status(400).json({ message: 'Thiếu lựa chọn ẩn hoặc hiện lại tin.' });
+
+  try {
+    await withTransaction(async (newRequest) => {
+      const item = await lockOwnFoundItem(newRequest, id, userId);
+      if (Hidden && !['PENDING', 'APPROVED'].includes(item.FoundReportStatus)) throw new HttpError(409, 'Chỉ tin đang hiển thị hoặc chờ duyệt mới ẩn được.');
+      if (!Hidden && item.FoundReportStatus !== 'CLOSED') throw new HttpError(409, 'Chỉ tin đang ẩn mới hiện lại được.');
+      // Xóa gợi ý còn chờ để khi hiện lại hệ thống so khớp lại từ đầu.
+      await newRequest()
+        .input('ItemID', sql.Int, id)
+        .input('Status', sql.VarChar(30), Hidden ? 'CLOSED' : 'PENDING')
+        .query(`
+          UPDATE FoundReports SET Status = @Status WHERE ItemID = @ItemID;
+          DELETE FROM MatchSuggestions WHERE ItemID = @ItemID AND Status = 'PENDING';
+        `);
+    });
+    await addAuditLog(Hidden ? 'HIDE_FOUND_REPORT' : 'RELIST_FOUND_REPORT', 'Items', id, userId, `Người đăng ${Hidden ? 'ẩn' : 'hiện lại'} tin nhặt đồ #${id}`);
+    return res.json(await loadItem(id));
+  } catch (error) {
+    return sendError(res, error, 'Không thể ẩn hoặc hiện lại tin nhặt đồ.');
+  }
+});
+
+// DELETE /items/:id: người nhặt xóa hẳn tin của mình khi còn tự giữ đồ
+router.delete('/items/:id', requireAuth, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const userId = req.authUser!.userId;
+
+  try {
+    const { name, images } = await withTransaction(async (newRequest) => {
+      const item = await lockOwnFoundItem(newRequest, id, userId);
+      if (item.OpenReports > 0) throw new HttpError(409, 'Tin đang có báo cáo vi phạm chờ xử lý nên chưa thể xóa. Bạn có thể ẩn tin.');
+      if (item.AllClaims > 0) throw new HttpError(409, 'Tin đã từng có người xin nhận nên được giữ lại làm lịch sử. Bạn có thể ẩn tin.');
+
+      const stored = await newRequest().input('ItemID', sql.Int, id).query('SELECT ImageURL FROM ItemImages WHERE ItemID = @ItemID');
+      await newRequest()
+        .input('ItemID', sql.Int, id)
+        .input('FoundReportID', sql.Int, item.FoundReportID)
+        .query(`
+          UPDATE Reports SET ItemID = NULL, FoundReportID = NULL WHERE ItemID = @ItemID OR FoundReportID = @FoundReportID;
+          DELETE FROM MatchSuggestions WHERE ItemID = @ItemID;
+          DELETE FROM ItemImages WHERE ItemID = @ItemID;
+          DELETE FROM FoundReports WHERE ItemID = @ItemID;
+          DELETE FROM Items WHERE ItemID = @ItemID;
+        `);
+      return { name: item.ItemName as string, images: stored.recordset.map((row) => row.ImageURL as string) };
+    });
+
+    removeStoredImages(images);
+    await addAuditLog('DELETE_FOUND_REPORT', 'Items', id, userId, `Người đăng xóa tin nhặt đồ #${id}: ${name}`);
+    return res.json({ message: 'Đã xóa tin nhặt đồ.' });
+  } catch (error) {
+    return sendError(res, error, 'Không thể xóa tin nhặt đồ.');
   }
 });
 
