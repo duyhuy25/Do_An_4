@@ -105,7 +105,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         </div>
 
         {/* User Account Controls */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+        <div className="header-user" style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
           {currentUser ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
               <NotificationBell key={currentUser.UserID} onOpen={onOpenNotification} onNew={onNewNotification} />
