@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { resolveImageUrl } from '../api';
 import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, Handshake, LogIn, MessageSquare, CheckCircle } from 'lucide-react';
 import { Pagination, useGridColumns, usePagination } from './Pagination';
@@ -31,8 +31,12 @@ interface UserPortalProps {
   onSubmitClaim: (data: any) => void;
   onCompleteLostReport: (id: number) => void;
   onHandoverItem: (id: number) => void;
+  detailToOpen: LostFoundDetail | null; // tin cần mở ngay khi bấm từ chat
+  onDetailOpened: () => void;
   onOpenChat: (userId: number, userName: string) => void;
 }
+
+export type LostFoundDetail = { type: 'lost'; data: LostReport } | { type: 'item'; data: Item };
 
 export const UserPortal: React.FC<UserPortalProps> = ({
   lostReports,
@@ -49,6 +53,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   onSubmitClaim,
   onCompleteLostReport,
   onHandoverItem,
+  detailToOpen,
+  onDetailOpened,
   onOpenChat
 }) => {
   const [activeTab, setActiveTab] = useState<'lost' | 'found' | 'mine' | 'my-claims' | 'matches'>('lost');
@@ -61,6 +67,13 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   const [showFoundModal, setShowFoundModal] = useState(false);
   const [claimItem, setClaimItem] = useState<Item | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<{ type: 'lost' | 'item'; data: any } | null>(null);
+
+  // Mở tin được bấm từ thẻ trong chat
+  useEffect(() => {
+    if (!detailToOpen) return;
+    setSelectedDetail(detailToOpen);
+    onDetailOpened();
+  }, [detailToOpen]);
 
   const requireAuthAction = (action: () => void) => {
     if (!currentUser) {
