@@ -23,7 +23,8 @@ import {
   User,
   ClassifiedCategory,
   ClassifiedPost,
-  FoundReport
+  FoundReport,
+  AppNotification
 } from './types';
 import { apiFetch, jsonBody, readErrorMessage, getStoredUser, storeUser, AUTH_EXPIRED_EVENT } from './api';
 
@@ -67,6 +68,7 @@ export function App() {
 
   const [currentUser, setCurrentUser] = useState<User | null>(() => getStoredUser());
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [postToOpen, setPostToOpen] = useState<number | null>(null);
   const [chatTarget, setChatTarget] = useState<ChatTarget | null>(null);
 
   // Dữ liệu đồ thất lạc
@@ -172,6 +174,16 @@ export function App() {
     else navigate('/users');
   };
 
+  // Bấm vào thông báo: đơn giao việc thì mở đúng đơn, còn lại về trang đồ thất lạc.
+  const handleOpenNotification = (notification: AppNotification) => {
+    if (notification.NotificationType?.startsWith('CLASSIFIED_') && notification.RelatedID) {
+      setPostToOpen(notification.RelatedID);
+      navigate('/classified');
+    } else {
+      navigate('/users');
+    }
+  };
+
   // Gửi một thao tác lên server; lỗi thì báo cho người dùng thay vì im lặng.
   const runAction = async (request: () => Promise<Response>, errorMessage: string, successMessage?: string): Promise<void> => {
     try {
@@ -231,6 +243,16 @@ export function App() {
       'Không thể gửi yêu cầu nhận đồ.',
       'Đã gửi yêu cầu nhận đồ. Nhân viên sẽ xác minh và liên hệ với bạn.'
     );
+  };
+
+  const handleCompleteLostReport = (id: number) => {
+    if (!window.confirm('Bạn đã nhận lại được đồ? Tin sẽ rời danh sách chung, chuyển vào "Tin Của Tôi" và không mở lại được.')) return;
+    return runAction(() => apiFetch(`/lost-reports/${id}/complete`, { method: 'PUT' }), 'Không thể hoàn tất tin báo mất.', 'Đã hoàn tất. Bạn xem lại tin trong mục Tin Của Tôi, phần Đã kết thúc.');
+  };
+
+  const handleHandoverItem = (id: number) => {
+    if (!window.confirm('Bạn đã trả đồ cho chủ? Tin sẽ rời danh sách chung, chuyển vào "Tin Của Tôi" và không mở lại được.')) return;
+    return runAction(() => apiFetch(`/items/${id}/handover`, { method: 'PUT' }), 'Không thể xác nhận đã trả đồ.', 'Cảm ơn bạn! Bạn xem lại tin trong mục Tin Của Tôi, phần Đã kết thúc.');
   };
 
   const handleApproveLostReport = (id: number, status: 'APPROVED' | 'REJECTED') =>
@@ -321,6 +343,8 @@ export function App() {
           currentUser={currentUser}
           onOpenAuth={() => setShowAuthModal(true)}
           onLogout={handleLogout}
+          onOpenNotification={handleOpenNotification}
+          onNewNotification={fetchData}
         />
       )}
 
@@ -377,6 +401,9 @@ export function App() {
                   onDeleteComment={handleDeleteClassifiedComment}
                   onReportPost={handleReportClassifiedPost}
                   onRefreshData={fetchData}
+                  postToOpen={postToOpen}
+                  onPostOpened={() => setPostToOpen(null)}
+                  onOpenChat={(id, name) => setChatTarget({ id, name })}
                 />
               } />
               <Route path="/users" element={
@@ -396,6 +423,8 @@ export function App() {
                   onAddLostReport={handleAddLostReport}
                   onAddFoundReport={handleAddFoundReport}
                   onSubmitClaim={handleSubmitClaim}
+                  onCompleteLostReport={handleCompleteLostReport}
+                  onHandoverItem={handleHandoverItem}
                   onOpenChat={(id, name) => setChatTarget({ id, name })}
                 />
               } />
