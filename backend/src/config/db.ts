@@ -12,6 +12,9 @@ const config: sql.config = {
     encrypt: false,
     trustServerCertificate: true,
     enableArithAbort: true,
+    // DB lưu giờ địa phương (GETDATE, SYSDATETIME). Để mặc định thì giờ đọc ra bị cộng thêm 7 tiếng
+    // và hạn đăng tin ghi vào bị sớm 7 tiếng.
+    useUTC: false,
   },
   pool: {
     max: 10,
