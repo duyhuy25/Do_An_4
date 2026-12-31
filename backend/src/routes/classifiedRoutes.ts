@@ -170,17 +170,17 @@ router.get('/classified-posts', optionalAuth, async (req: Request, res: Response
         OR LOWER(ISNULL(cp.Description, '')) LIKE '%' + LOWER(@search) + '%'
         OR LOWER(ISNULL(u.FullName, '')) LIKE '%' + LOWER(@search) + '%'
       )`;
-      request.input('search', sql.NVarChar(200), search.toString().trim());
+      request.input('search', sql.NVarChar(200), search.toString().trim().slice(0, 200));
     }
 
     if (categoryId && categoryId !== 'ALL') {
       query += ` AND cp.ClassifiedCategoryID = @categoryId`;
-      request.input('categoryId', sql.Int, Number(categoryId));
+      request.input('categoryId', sql.Int, readId(categoryId, 'Danh mục'));
     }
 
     if (locationId && locationId !== 'ALL') {
       query += ` AND cp.LocationID = @locationId`;
-      request.input('locationId', sql.Int, Number(locationId));
+      request.input('locationId', sql.Int, readId(locationId, 'Địa điểm'));
     }
 
     if (postType && postType !== 'ALL') {
@@ -195,12 +195,12 @@ router.get('/classified-posts', optionalAuth, async (req: Request, res: Response
 
     if (userId) {
       query += ` AND cp.UserID = @filterUserId`;
-      request.input('filterUserId', sql.Int, Number(userId));
+      request.input('filterUserId', sql.Int, readId(userId, 'Người đăng'));
     }
 
     if (assignedTo) {
       query += ` AND cp.AssignedToUserID = @filterAssignedTo`;
-      request.input('filterAssignedTo', sql.Int, Number(assignedTo));
+      request.input('filterAssignedTo', sql.Int, readId(assignedTo, 'Người nhận'));
     }
 
     query += ` ORDER BY cp.CreatedAt DESC`;
@@ -724,7 +724,8 @@ router.post('/classified-posts/:id/report', requireAuth, async (req: Request, re
 router.delete('/classified-categories/:id', requireStaff, async (req: Request, res: Response) => {
   try {
     const pool = await sql.connect(config);
-    await pool.request().input('ClassifiedCategoryID', sql.Int, Number(req.params.id)).query('UPDATE ClassifiedCategories SET IsActive = 0 WHERE ClassifiedCategoryID = @ClassifiedCategoryID');
+    const update = await pool.request().input('ClassifiedCategoryID', sql.Int, Number(req.params.id)).query('UPDATE ClassifiedCategories SET IsActive = 0 WHERE ClassifiedCategoryID = @ClassifiedCategoryID AND IsActive = 1');
+    if (update.rowsAffected[0] === 0) return res.status(404).json({ message: 'Không tìm thấy danh mục rao vặt.' });
     await addAuditLog('DELETE_CLASSIFIED_CATEGORY', 'ClassifiedCategories', Number(req.params.id), req.authUser!.userId, 'Xóa danh mục rao vặt');
     res.json({ success: true });
   } catch (error) {
