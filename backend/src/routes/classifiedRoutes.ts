@@ -1,12 +1,25 @@
-import { Router, Request, Response } from 'express';
+import { Request, Response } from 'express';
 import { sql, config, addAuditLog, withTransaction } from '../config/db';
-import { uploadImages, removeUploadedFiles } from '../middleware/uploadImages';
+import { uploadImages, removeUploadedFiles, removeStoredImages } from '../middleware/uploadImages';
 import { optionalAuth, requireAuth, requireStaff, isStaffRole } from '../middleware/optionalAuth';
 import { notifyUser } from '../services/notifications';
+import { HttpError, assertActive, createRouter, readFutureDate, readId, readMoney, readRequiredId, readText, sendError } from '../utils/http';
 
 const POST_TYPES = ['SELL', 'BUY', 'RENT', 'ROOMMATE', 'DELIVERY', 'SERVICES', 'HELP', 'FREE_GIVEAWAY'];
-const POST_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'IN_PROGRESS', 'SOLD', 'EXPIRED', 'CLOSED'];
-const HIDDEN_STATUSES = ['PENDING', 'REJECTED'];
+// Trạng thái mới => các trạng thái được phép chuyển từ đó.
+// IN_PROGRESS chỉ có khi sinh viên nhận việc, nên không đặt tay được.
+const POST_TRANSITIONS: Record<string, string[]> = {
+  APPROVED: ['PENDING'],
+  REJECTED: ['PENDING'],
+  SOLD: ['APPROVED', 'IN_PROGRESS'],
+  CLOSED: ['APPROVED', 'IN_PROGRESS'],
+  EXPIRED: ['APPROVED'],
+  // Người đăng hiện lại bài mình đã ẩn: phải qua duyệt lại, vì bài cũng có thể do nhân viên đóng.
+  PENDING: ['CLOSED']
+};
+// Chỉ người đăng, người nhận việc và nhân viên còn xem được: tin chưa duyệt, đã ẩn hoặc đã kết thúc.
+const HIDDEN_STATUSES = ['PENDING', 'REJECTED', 'SOLD', 'CLOSED', 'EXPIRED'];
+const HIDDEN_STATUSES_SQL = HIDDEN_STATUSES.map((s) => `'${s}'`).join(', ');
 
 const POST_DETAIL_SELECT = `
   SELECT cp.*, u.FullName AS UserName, cc.CategoryName, l.LocationName,
@@ -25,11 +38,11 @@ async function loadPost(postId: number) {
   return result.recordset[0];
 }
 
-// Người ngoài không được thấy tin đang chờ duyệt hoặc đã bị từ chối.
-const canViewPost = (post: { UserID: number; Status: string }, viewer?: { userId: number; roleId: number }) =>
-  !HIDDEN_STATUSES.includes(post.Status) || isStaffRole(viewer?.roleId) || post.UserID === viewer?.userId;
+const canViewPost = (post: { UserID: number; Status: string; AssignedToUserID?: number | null }, viewer?: { userId: number; roleId: number }) =>
+  !HIDDEN_STATUSES.includes(post.Status) || isStaffRole(viewer?.roleId)
+  || (!!viewer && (post.UserID === viewer.userId || post.AssignedToUserID === viewer.userId));
 
-const router = Router();
+const router = createRouter();
 
 // ============================================================
 // 1. DANH MỤC RAO VẶT (CLASSIFIED CATEGORIES)
@@ -47,22 +60,29 @@ router.get('/classified-categories', async (_req: Request, res: Response) => {
     `);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải danh mục rao vặt.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải danh mục rao vặt.');
   }
 });
 
 // POST /classified-categories: Tạo danh mục rao vặt mới (Admin)
 router.post('/classified-categories', requireStaff, async (req: Request, res: Response) => {
-  const { CategoryName, Description } = req.body;
-  if (!CategoryName || !CategoryName.trim()) {
-    return res.status(400).json({ message: 'Tên danh mục rao vặt không được để trống.' });
-  }
+  const CategoryName = readText(req.body.CategoryName, 'Tên danh mục rao vặt', 100, true);
+  const Description = readText(req.body.Description, 'Mô tả', 255);
 
   try {
     const pool = await sql.connect(config);
+    // Danh mục từng bị xóa thì bật lại thay vì báo trùng tên.
+    const restored = await pool.request().input('CategoryName', sql.NVarChar(100), CategoryName).query(`
+      UPDATE ClassifiedCategories SET IsActive = 1 OUTPUT INSERTED.* WHERE CategoryName = @CategoryName AND IsActive = 0
+    `);
+    if (restored.recordset.length > 0) {
+      await addAuditLog('RESTORE_CLASSIFIED_CATEGORY', 'ClassifiedCategories', restored.recordset[0].ClassifiedCategoryID, req.authUser!.userId, `Bật lại danh mục rao vặt: ${CategoryName}`);
+      return res.status(201).json(restored.recordset[0]);
+    }
+
     const insert = await pool.request()
-      .input('CategoryName', sql.NVarChar(100), CategoryName.trim())
-      .input('Description', sql.NVarChar(255), Description ? Description.trim() : null)
+      .input('CategoryName', sql.NVarChar(100), CategoryName)
+      .input('Description', sql.NVarChar(255), Description || null)
       .query(`
         INSERT INTO ClassifiedCategories (CategoryName, Description, IsActive, CreatedAt)
         OUTPUT INSERTED.ClassifiedCategoryID
@@ -78,7 +98,7 @@ router.post('/classified-categories', requireStaff, async (req: Request, res: Re
 
     return res.status(201).json(result.recordset[0]);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tạo danh mục rao vặt.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tạo danh mục rao vặt.');
   }
 });
 
@@ -93,13 +113,12 @@ router.get('/classified-posts', optionalAuth, async (req: Request, res: Response
   try {
     const pool = await sql.connect(config);
 
-    // Tự động cập nhật các bài APPROVED mà quá hạn PostExpiryDate sang EXPIRED
+    // Tự động chuyển bài APPROVED đã quá hạn hiển thị hoặc hạn hoàn thành sang EXPIRED
     await pool.request().query(`
       UPDATE ClassifiedPosts
       SET Status = 'EXPIRED', UpdatedAt = SYSDATETIME()
       WHERE Status = 'APPROVED'
-        AND PostExpiryDate IS NOT NULL
-        AND PostExpiryDate < SYSDATETIME()
+        AND (PostExpiryDate < SYSDATETIME() OR DeliveryDeadline < SYSDATETIME())
     `);
 
     let query = `
@@ -133,15 +152,15 @@ router.get('/classified-posts', optionalAuth, async (req: Request, res: Response
 
     // Phân quyền xem tin:
     // Admin & Staff xem được tất cả (kể cả PENDING, REJECTED)
-    // Người dùng bình thường chỉ xem được tin APPROVED, IN_PROGRESS, SOLD, EXPIRED, CLOSED
-    // HOẶC tin do chính mình đăng (UserID = viewerUserId)
+    // Người dùng bình thường chỉ xem được tin đang mở hoặc đang thực hiện,
+    // cùng mọi tin do chính mình đăng hoặc đã nhận
     const isAdminOrStaff = req.authUser?.roleId === 2 || req.authUser?.roleId === 3;
     if (!isAdminOrStaff) {
       if (req.authUser) {
-        query += ` AND (cp.Status NOT IN ('PENDING', 'REJECTED') OR cp.UserID = @viewerUserId)`;
+        query += ` AND (cp.Status NOT IN (${HIDDEN_STATUSES_SQL}) OR cp.UserID = @viewerUserId OR cp.AssignedToUserID = @viewerUserId)`;
         request.input('viewerUserId', sql.Int, req.authUser.userId);
       } else {
-        query += ` AND cp.Status NOT IN ('PENDING', 'REJECTED')`;
+        query += ` AND cp.Status NOT IN (${HIDDEN_STATUSES_SQL})`;
       }
     }
 
@@ -189,7 +208,7 @@ router.get('/classified-posts', optionalAuth, async (req: Request, res: Response
     const result = await request.query(query);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải tin rao vặt.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải tin rao vặt.');
   }
 });
 
@@ -258,56 +277,43 @@ router.get('/classified-posts/:id', optionalAuth, async (req: Request, res: Resp
       Comments: commentsRes.recordset
     });
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải chi tiết bài rao vặt.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải chi tiết bài rao vặt.');
   }
 });
 
 // POST /classified-posts: Tạo bài đăng rao vặt mới (kèm upload nhiều ảnh)
 router.post('/classified-posts', requireAuth, uploadImages.array('images', 10), async (req: Request, res: Response) => {
-  const {
-    ClassifiedCategoryID,
-    LocationID,
-    Title,
-    Description,
-    Price,
-    PostType,
-    ContactPhone,
-    ContactZalo,
-    PostExpiryDate,
-    DeliveryDeadline
-  } = req.body;
   const files = req.files as Express.Multer.File[] | undefined;
   const userId = req.authUser!.userId;
+  const PostType = req.body.PostType;
+  if (!POST_TYPES.includes(PostType)) throw new HttpError(400, 'Loại tin đăng không hợp lệ.');
 
-  const priceVal = Price !== undefined && Price !== '' && Price !== null ? Number(Price) : null;
-  const now = Date.now();
-
-  let validationError = '';
-  if (!ClassifiedCategoryID || !Title?.trim()) validationError = 'Vui lòng cung cấp đầy đủ thông tin: Danh mục và Tiêu đề bài viết.';
-  else if (!POST_TYPES.includes(PostType)) validationError = 'Loại tin đăng không hợp lệ.';
-  else if (priceVal !== null && (Number.isNaN(priceVal) || priceVal < 0)) validationError = 'Giá tiền không hợp lệ.';
-  else if (PostExpiryDate && new Date(PostExpiryDate).getTime() <= now) validationError = 'Hạn hiển thị bài phải ở tương lai.';
-  else if (DeliveryDeadline && new Date(DeliveryDeadline).getTime() <= now) validationError = 'Hạn hoàn thành phải ở tương lai.';
-
-  if (validationError) {
-    removeUploadedFiles(files);
-    return res.status(400).json({ message: validationError });
-  }
+  const categoryId = readRequiredId(req.body.ClassifiedCategoryID, 'Danh mục');
+  const locationId = readId(req.body.LocationID, 'Địa điểm');
+  const title = readText(req.body.Title, 'Tiêu đề', 200, true);
+  const description = readText(req.body.Description, 'Mô tả', 5000);
+  const price = readMoney(req.body.Price, 'Giá tiền');
+  const contactPhone = readText(req.body.ContactPhone, 'Số điện thoại liên hệ', 15);
+  const contactZalo = readText(req.body.ContactZalo, 'Zalo liên hệ', 50);
+  const postExpiryDate = readFutureDate(req.body.PostExpiryDate, 'Hạn hiển thị bài');
+  const deliveryDeadline = readFutureDate(req.body.DeliveryDeadline, 'Hạn hoàn thành');
 
   try {
     const postId = await withTransaction(async (newRequest) => {
+      await assertActive(newRequest, 'ClassifiedCategories', categoryId);
+      await assertActive(newRequest, 'Locations', locationId);
       const insert = await newRequest()
         .input('UserID', sql.Int, userId)
-        .input('ClassifiedCategoryID', sql.Int, Number(ClassifiedCategoryID))
-        .input('LocationID', sql.Int, LocationID ? Number(LocationID) : null)
-        .input('Title', sql.NVarChar(200), Title.trim())
-        .input('Description', sql.NVarChar(sql.MAX), Description ? Description.trim() : '')
-        .input('Price', sql.Decimal(12, 2), priceVal)
+        .input('ClassifiedCategoryID', sql.Int, categoryId)
+        .input('LocationID', sql.Int, locationId)
+        .input('Title', sql.NVarChar(200), title)
+        .input('Description', sql.NVarChar(sql.MAX), description)
+        .input('Price', sql.Decimal(12, 2), price)
         .input('PostType', sql.VarChar(30), PostType)
-        .input('ContactPhone', sql.VarChar(15), ContactPhone ? ContactPhone.trim() : null)
-        .input('ContactZalo', sql.VarChar(50), ContactZalo ? ContactZalo.trim() : null)
-        .input('PostExpiryDate', sql.DateTime2, PostExpiryDate ? new Date(PostExpiryDate) : null)
-        .input('DeliveryDeadline', sql.DateTime2, DeliveryDeadline ? new Date(DeliveryDeadline) : null)
+        .input('ContactPhone', sql.VarChar(15), contactPhone || null)
+        .input('ContactZalo', sql.VarChar(50), contactZalo || null)
+        .input('PostExpiryDate', sql.DateTime2, postExpiryDate)
+        .input('DeliveryDeadline', sql.DateTime2, deliveryDeadline)
         .query(`
           INSERT INTO ClassifiedPosts (
             UserID, ClassifiedCategoryID, LocationID, Title, Description,
@@ -335,16 +341,16 @@ router.post('/classified-posts', requireAuth, uploadImages.array('images', 10), 
       return newId;
     });
 
-    await addAuditLog('CREATE_CLASSIFIED_POST', 'ClassifiedPosts', postId, userId, `Đăng tin rao vặt: [${PostType}] ${Title}`);
+    await addAuditLog('CREATE_CLASSIFIED_POST', 'ClassifiedPosts', postId, userId, `Đăng tin rao vặt: [${PostType}] ${title}`);
     return res.status(201).json(await loadPost(postId));
   } catch (error) {
     removeUploadedFiles(files);
-    return res.status(500).json({ message: 'Không thể tạo bài đăng rao vặt.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tạo bài đăng rao vặt.');
   }
 });
 
 // PUT /classified-posts/:id/status
-// - Admin/Staff: duyệt, từ chối hoặc đổi sang bất kỳ trạng thái hợp lệ nào.
+// - Admin/Staff: duyệt hoặc từ chối bài đang chờ, đóng bài đang hiển thị.
 // - Người đăng: chỉ được đánh dấu SOLD / CLOSED khi bài đang APPROVED hoặc IN_PROGRESS.
 router.put('/classified-posts/:id/status', requireAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
@@ -352,43 +358,68 @@ router.put('/classified-posts/:id/status', requireAuth, async (req: Request, res
   const viewer = req.authUser!;
   const isStaff = isStaffRole(viewer.roleId);
 
-  if (!POST_STATUSES.includes(Status)) {
+  const allowedFrom = POST_TRANSITIONS[Status];
+  if (!allowedFrom) {
     return res.status(400).json({ message: `Trạng thái '${Status}' không hợp lệ.` });
   }
 
   try {
-    const pool = await sql.connect(config);
-    const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT PostID, UserID, Status, Title, AssignedToUserID FROM ClassifiedPosts WHERE PostID = @PostID`);
-    const post = postCheck.recordset[0];
-    if (!post) {
-      return res.status(404).json({ message: 'Không tìm thấy bài đăng rao vặt.' });
-    }
-
-    if (!isStaff) {
-      if (post.UserID !== viewer.userId) {
-        return res.status(403).json({ message: 'Bạn không có quyền thay đổi bài đăng này.' });
-      }
-      if (!['SOLD', 'CLOSED'].includes(Status) || !['APPROVED', 'IN_PROGRESS'].includes(post.Status)) {
-        return res.status(400).json({ message: 'Bạn chỉ có thể đóng hoặc đánh dấu hoàn tất bài đang hiển thị.' });
-      }
-    } else if (['APPROVED', 'REJECTED'].includes(Status) && post.Status !== 'PENDING') {
-      return res.status(409).json({ message: 'Bài đăng này đã được duyệt hoặc từ chối trước đó.' });
-    }
-
-    const isReview = isStaff && ['APPROVED', 'REJECTED'].includes(Status);
-    await pool.request()
-      .input('PostID', sql.Int, id)
-      .input('Status', sql.VarChar(30), Status)
-      .input('ApprovedBy', sql.Int, isReview ? viewer.userId : null)
-      .query(`
-        UPDATE ClassifiedPosts
-        SET Status = @Status,
-            ApprovedBy = ISNULL(@ApprovedBy, ApprovedBy),
-            ApprovedAt = CASE WHEN @ApprovedBy IS NOT NULL THEN SYSDATETIME() ELSE ApprovedAt END,
-            UpdatedAt = SYSDATETIME()
+    const isReview = ['APPROVED', 'REJECTED'].includes(Status);
+    const post = await withTransaction(async (newRequest) => {
+      const current = (await newRequest().input('PostID', sql.Int, id).query(`
+        SELECT PostID, UserID, Status, Title, AssignedToUserID,
+               CASE WHEN PostExpiryDate <= SYSDATETIME() OR DeliveryDeadline <= SYSDATETIME() THEN 1 ELSE 0 END AS IsOverdue
+        FROM ClassifiedPosts WITH (UPDLOCK)
         WHERE PostID = @PostID
-      `);
+      `)).recordset[0];
+      if (!current || !canViewPost(current, viewer)) throw new HttpError(404, 'Không tìm thấy bài đăng rao vặt.');
+      if (!isStaff) {
+        if (current.UserID !== viewer.userId) throw new HttpError(403, 'Bạn không có quyền thay đổi bài đăng này.');
+        if (!['SOLD', 'CLOSED', 'PENDING'].includes(Status)) throw new HttpError(403, 'Bạn chỉ có thể đóng hoặc đánh dấu hoàn tất bài của mình.');
+      }
+      const isAuthor = current.UserID === viewer.userId;
+      if (Status === 'PENDING') {
+        if (!isAuthor) throw new HttpError(403, 'Chỉ người đăng mới được hiện lại bài.');
+        if (current.Status !== 'CLOSED' || current.AssignedToUserID) throw new HttpError(409, 'Chỉ bài đã ẩn mới có thể hiện lại.');
+        if (current.IsOverdue) throw new HttpError(409, 'Bài đã quá hạn nên không thể hiện lại. Hãy tạo bài mới.');
+      }
+      // Người đăng được rút bài đang chờ duyệt; nhân viên thì dùng "Từ chối".
+      const withdrawsPending = Status === 'CLOSED' && current.Status === 'PENDING' && isAuthor;
+      if (!allowedFrom.includes(current.Status) && !withdrawsPending) {
+        throw new HttpError(409, isReview ? 'Bài đăng này đã được duyệt hoặc từ chối trước đó.' : 'Chỉ bài đang hiển thị hoặc đang giao dịch mới có thể kết thúc.');
+      }
+      if (Status === 'APPROVED' && current.IsOverdue) {
+        throw new HttpError(409, 'Bài đã quá hạn hiển thị hoặc hạn hoàn thành nên không thể duyệt. Hãy từ chối để người đăng tạo bài mới.');
+      }
 
+      await newRequest()
+        .input('PostID', sql.Int, id)
+        .input('Status', sql.VarChar(30), Status)
+        .input('ApprovedBy', sql.Int, isReview ? viewer.userId : null)
+        .query(`
+          UPDATE ClassifiedPosts
+          SET Status = @Status,
+              ApprovedBy = ISNULL(@ApprovedBy, ApprovedBy),
+              ApprovedAt = CASE WHEN @ApprovedBy IS NOT NULL THEN SYSDATETIME() ELSE ApprovedAt END,
+              UpdatedAt = SYSDATETIME()
+          WHERE PostID = @PostID
+        `);
+      return current;
+    });
+
+    // Người đăng được báo khi nhân viên xử lý bài của họ.
+    if (post.UserID !== viewer.userId) {
+      const outcome = Status === 'APPROVED' ? ['Bài đăng đã được duyệt', 'đã được duyệt và đang hiển thị công khai.']
+        : Status === 'REJECTED' ? ['Bài đăng bị từ chối', 'không được duyệt. Bạn có thể tạo bài mới với thông tin phù hợp hơn.']
+          : ['Bài đăng đã được đóng', 'đã được ban quản trị đóng lại.'];
+      await notifyUser({
+        userId: post.UserID,
+        title: outcome[0],
+        message: `Bài "${post.Title}" ${outcome[1]}`,
+        type: `CLASSIFIED_${isReview ? Status : 'CLOSED'}`,
+        relatedId: id
+      });
+    }
     await addAuditLog('UPDATE_CLASSIFIED_STATUS', 'ClassifiedPosts', id, viewer.userId, `Cập nhật trạng thái rao vặt: ${Status}`);
     if (['SOLD', 'CLOSED'].includes(Status) && post.Status === 'IN_PROGRESS' && post.AssignedToUserID && post.AssignedToUserID !== viewer.userId) {
       await notifyUser({
@@ -401,7 +432,49 @@ router.put('/classified-posts/:id/status', requireAuth, async (req: Request, res
     }
     return res.json(await loadPost(id));
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể cập nhật trạng thái tin rao vặt.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể cập nhật trạng thái tin rao vặt.');
+  }
+});
+
+// DELETE /classified-posts/:id: người đăng xóa hẳn bài của mình (kèm ảnh và bình luận)
+router.delete('/classified-posts/:id', requireAuth, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const viewer = req.authUser!;
+
+  try {
+    const { title, images } = await withTransaction(async (newRequest) => {
+      const post = (await newRequest().input('PostID', sql.Int, id).query(`
+        SELECT PostID, UserID, Status, Title, AssignedToUserID,
+               (SELECT COUNT(*) FROM Reports r WHERE r.PostID = cp.PostID AND r.Status IN ('PENDING', 'PROCESSING')) AS OpenReports
+        FROM ClassifiedPosts cp WITH (UPDLOCK)
+        WHERE PostID = @PostID
+      `)).recordset[0];
+      if (!post || !canViewPost(post, viewer)) throw new HttpError(404, 'Không tìm thấy bài đăng rao vặt.');
+      if (post.UserID !== viewer.userId) throw new HttpError(403, 'Chỉ người đăng mới được xóa bài.');
+      if (post.Status === 'IN_PROGRESS') {
+        throw new HttpError(409, 'Đang có người nhận việc này. Hãy hủy người nhận hoặc đánh dấu hoàn thành trước.');
+      }
+      if (post.AssignedToUserID) {
+        throw new HttpError(409, 'Đơn đã giao dịch xong được giữ lại làm lịch sử cho cả hai bên. Người ngoài không còn thấy đơn này.');
+      }
+      if (post.OpenReports > 0) {
+        throw new HttpError(409, 'Bài đang có báo cáo vi phạm chờ xử lý nên chưa thể xóa. Bạn có thể ẩn bài.');
+      }
+
+      const stored = await newRequest().input('PostID', sql.Int, id).query('SELECT ImageURL FROM ClassifiedImages WHERE PostID = @PostID');
+      // Báo cáo đã xử lý được giữ lại; ảnh và bình luận tự xóa theo bài.
+      await newRequest().input('PostID', sql.Int, id).query(`
+        UPDATE Reports SET PostID = NULL WHERE PostID = @PostID;
+        DELETE FROM ClassifiedPosts WHERE PostID = @PostID;
+      `);
+      return { title: post.Title as string, images: stored.recordset.map((row) => row.ImageURL as string) };
+    });
+
+    removeStoredImages(images);
+    await addAuditLog('DELETE_CLASSIFIED_POST', 'ClassifiedPosts', id, viewer.userId, `Người đăng xóa bài rao vặt #${id}: ${title}`);
+    return res.json({ message: 'Đã xóa bài đăng.' });
+  } catch (error) {
+    return sendError(res, error, 'Không thể xóa bài đăng.');
   }
 });
 
@@ -424,10 +497,11 @@ router.put('/classified-posts/:id/assign', requireAuth, async (req: Request, res
           AND AssignedToUserID IS NULL
           AND UserID <> @UserID
           AND (PostExpiryDate IS NULL OR PostExpiryDate > SYSDATETIME())
+          AND (DeliveryDeadline IS NULL OR DeliveryDeadline > SYSDATETIME())
       `);
 
     if (update.rowsAffected[0] === 0) {
-      const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT UserID, Status, AssignedToUserID, PostExpiryDate FROM ClassifiedPosts WHERE PostID = @PostID`);
+      const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT UserID, Status, AssignedToUserID, PostExpiryDate, DeliveryDeadline FROM ClassifiedPosts WHERE PostID = @PostID`);
       const post = postCheck.recordset[0];
       let message = 'Bài đăng này hiện không thể nhận.';
       if (!post) message = 'Không tìm thấy bài đăng rao vặt.';
@@ -435,6 +509,7 @@ router.put('/classified-posts/:id/assign', requireAuth, async (req: Request, res
       else if (post.AssignedToUserID) message = 'Bài này đã có sinh viên khác nhận hỗ trợ.';
       else if (post.Status !== 'APPROVED') message = 'Bài đăng chưa được duyệt hoặc đã kết thúc.';
       else if (post.PostExpiryDate && new Date(post.PostExpiryDate) <= new Date()) message = 'Bài đăng đã hết hạn.';
+      else if (post.DeliveryDeadline && new Date(post.DeliveryDeadline) <= new Date()) message = 'Đơn này đã quá hạn hoàn thành nên không thể nhận.';
       return res.status(post ? 409 : 404).json({ message });
     }
 
@@ -449,7 +524,7 @@ router.put('/classified-posts/:id/assign', requireAuth, async (req: Request, res
     });
     return res.json(assigned);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể nhận việc/giao dịch.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể nhận việc/giao dịch.');
   }
 });
 
@@ -472,17 +547,21 @@ router.put('/classified-posts/:id/cancel-assign', requireAuth, async (req: Reque
       return res.status(409).json({ message: 'Bài đăng này hiện không có ai nhận việc.' });
     }
 
-    // Nếu bài đã quá hạn hiển thị thì chuyển sang EXPIRED thay vì mở lại.
-    await pool.request()
+    // Nếu bài đã quá hạn thì chuyển sang EXPIRED thay vì mở lại.
+    const update = await pool.request()
       .input('PostID', sql.Int, id)
+      .input('AssigneeID', sql.Int, post.AssignedToUserID)
       .query(`
         UPDATE ClassifiedPosts
         SET AssignedToUserID = NULL,
             AcceptedAt = NULL,
-            Status = CASE WHEN PostExpiryDate IS NOT NULL AND PostExpiryDate < SYSDATETIME() THEN 'EXPIRED' ELSE 'APPROVED' END,
+            Status = CASE WHEN PostExpiryDate < SYSDATETIME() OR DeliveryDeadline < SYSDATETIME() THEN 'EXPIRED' ELSE 'APPROVED' END,
             UpdatedAt = SYSDATETIME()
-        WHERE PostID = @PostID
+        WHERE PostID = @PostID AND Status = 'IN_PROGRESS' AND AssignedToUserID = @AssigneeID
       `);
+    if (update.rowsAffected[0] === 0) {
+      return res.status(409).json({ message: 'Đơn vừa được thay đổi bởi người khác. Vui lòng tải lại trang.' });
+    }
 
     await addAuditLog('CANCEL_ASSIGN_CLASSIFIED', 'ClassifiedPosts', id, viewer.userId, `Hủy nhận việc cho bài #${id}`);
     // Báo cho những người liên quan, trừ người vừa bấm hủy.
@@ -506,7 +585,7 @@ router.put('/classified-posts/:id/cancel-assign', requireAuth, async (req: Reque
     }
     return res.json({ message: 'Đã hủy nhận việc thành công.' });
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể hủy nhận việc.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể hủy nhận việc.');
   }
 });
 
@@ -517,16 +596,12 @@ router.put('/classified-posts/:id/cancel-assign', requireAuth, async (req: Reque
 // POST /classified-posts/:id/comments: Đăng bình luận vào bài rao vặt
 router.post('/classified-posts/:id/comments', requireAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  const { CommentText } = req.body;
   const viewer = req.authUser!;
-
-  if (!CommentText || !CommentText.trim()) {
-    return res.status(400).json({ message: 'Nội dung bình luận không được để trống.' });
-  }
+  const commentText = readText(req.body.CommentText, 'Nội dung bình luận', 1000, true);
 
   try {
     const pool = await sql.connect(config);
-    const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT PostID, UserID, Status FROM ClassifiedPosts WHERE PostID = @PostID`);
+    const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT PostID, UserID, Status, Title, AssignedToUserID FROM ClassifiedPosts WHERE PostID = @PostID`);
     const post = postCheck.recordset[0];
     if (!post || !canViewPost(post, viewer)) {
       return res.status(404).json({ message: 'Không tìm thấy bài đăng rao vặt.' });
@@ -535,7 +610,7 @@ router.post('/classified-posts/:id/comments', requireAuth, async (req: Request, 
     const insert = await pool.request()
       .input('PostID', sql.Int, id)
       .input('UserID', sql.Int, viewer.userId)
-      .input('CommentText', sql.NVarChar(sql.MAX), CommentText.trim())
+      .input('CommentText', sql.NVarChar(sql.MAX), commentText)
       .query(`
         INSERT INTO ClassifiedComments (PostID, UserID, CommentText, CreatedAt)
         OUTPUT INSERTED.CommentID
@@ -548,9 +623,19 @@ router.post('/classified-posts/:id/comments', requireAuth, async (req: Request, 
       LEFT JOIN Users u ON c.UserID = u.UserID
       WHERE c.CommentID = @CommentID
     `);
-    return res.status(201).json(result.recordset[0]);
+    const comment = result.recordset[0];
+    if (post.UserID !== viewer.userId) {
+      await notifyUser({
+        userId: post.UserID,
+        title: 'Bình luận mới',
+        message: `${comment.UserName} đã bình luận trong bài "${post.Title}": ${commentText.slice(0, 100)}`,
+        type: 'CLASSIFIED_COMMENT',
+        relatedId: id
+      });
+    }
+    return res.status(201).json(comment);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể gửi bình luận.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể gửi bình luận.');
   }
 });
 
@@ -582,7 +667,7 @@ router.delete('/classified-posts/:id/comments/:commentId', requireAuth, async (r
     await pool.request().input('CommentID', sql.Int, commentId).query(`DELETE FROM ClassifiedComments WHERE CommentID = @CommentID`);
     return res.json({ message: 'Đã xóa bình luận thành công.' });
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể xóa bình luận.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể xóa bình luận.');
   }
 });
 
@@ -593,16 +678,12 @@ router.delete('/classified-posts/:id/comments/:commentId', requireAuth, async (r
 // POST /classified-posts/:id/report: Báo cáo bài rao vặt vi phạm
 router.post('/classified-posts/:id/report', requireAuth, async (req: Request, res: Response) => {
   const id = Number(req.params.id);
-  const { Reason } = req.body;
   const reporterId = req.authUser!.userId;
-
-  if (!Reason || !Reason.trim()) {
-    return res.status(400).json({ message: 'Vui lòng cung cấp lý do báo cáo vi phạm.' });
-  }
+  const Reason = readText(req.body.Reason, 'Lý do báo cáo', 2000, true);
 
   try {
     const pool = await sql.connect(config);
-    const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT PostID, UserID, Status FROM ClassifiedPosts WHERE PostID = @PostID`);
+    const postCheck = await pool.request().input('PostID', sql.Int, id).query(`SELECT PostID, UserID, Status, AssignedToUserID FROM ClassifiedPosts WHERE PostID = @PostID`);
     const post = postCheck.recordset[0];
     if (!post || !canViewPost(post, req.authUser)) {
       return res.status(404).json({ message: 'Không tìm thấy bài đăng rao vặt.' });
@@ -623,7 +704,7 @@ router.post('/classified-posts/:id/report', requireAuth, async (req: Request, re
       .input('ReportedByUserID', sql.Int, reporterId)
       .input('TargetUserID', sql.Int, post.UserID)
       .input('PostID', sql.Int, id)
-      .input('Reason', sql.NVarChar(sql.MAX), Reason.trim())
+      .input('Reason', sql.NVarChar(sql.MAX), Reason)
       .query(`
         INSERT INTO Reports (ReportedByUserID, TargetUserID, PostID, Reason, Status, CreatedAt)
         OUTPUT INSERTED.ReportID
@@ -634,7 +715,7 @@ router.post('/classified-posts/:id/report', requireAuth, async (req: Request, re
     await addAuditLog('REPORT_CLASSIFIED_POST', 'Reports', reportId, reporterId, `Báo cáo vi phạm bài rao vặt #${id}: ${Reason}`);
     return res.status(201).json({ message: 'Đã gửi báo cáo vi phạm thành công tới ban quản trị.', ReportID: reportId });
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể gửi báo cáo vi phạm.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể gửi báo cáo vi phạm.');
   }
 });
 
@@ -647,7 +728,7 @@ router.delete('/classified-categories/:id', requireStaff, async (req: Request, r
     await addAuditLog('DELETE_CLASSIFIED_CATEGORY', 'ClassifiedCategories', Number(req.params.id), req.authUser!.userId, 'Xóa danh mục rao vặt');
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi', error: (error as Error).message });
+    return sendError(res, error, 'Lỗi');
   }
 });
 
