@@ -201,29 +201,36 @@ export function App() {
     navigate('/users');
   };
 
-  // Bấm vào thông báo: đơn giao việc thì mở đúng đơn, còn lại về trang đồ thất lạc.
+  // Bấm vào thông báo: mở đúng tin liên quan nếu có, còn lại về trang đồ thất lạc.
   const handleOpenNotification = (notification: AppNotification) => {
-    if (notification.NotificationType?.startsWith('CLASSIFIED_') && notification.RelatedID) {
+    const type = notification.NotificationType || '';
+    if (type.startsWith('CLASSIFIED_') && notification.RelatedID) {
       setPostToOpen(notification.RelatedID);
       navigate('/classified');
+    } else if (/^(LOST_REPORT_|MATCH_FOUND)/.test(type) && notification.RelatedID) {
+      handleOpenShare({ kind: 'lost', id: notification.RelatedID });
+    } else if (/^(FOUND_REPORT_|ITEM_STORED|ITEM_CLAIM_CREATED|ITEM_HANDOVER)/.test(type) && notification.RelatedID) {
+      handleOpenShare({ kind: 'item', id: notification.RelatedID });
     } else {
       navigate('/users');
     }
   };
 
-  // Gửi một thao tác lên server; lỗi thì báo cho người dùng thay vì im lặng.
-  const runAction = async (request: () => Promise<Response>, errorMessage: string, successMessage?: string): Promise<void> => {
+  // Gửi một thao tác lên server; lỗi thì báo cho người dùng thay vì im lặng. Trả về true khi thành công.
+  const runAction = async (request: () => Promise<Response>, errorMessage: string, successMessage?: string): Promise<boolean> => {
     try {
       const res = await request();
       if (!res.ok) {
         if (res.status !== 401) alert(await readErrorMessage(res, errorMessage));
-        return;
+        return false;
       }
       if (successMessage) alert(successMessage);
       await fetchData();
+      return true;
     } catch (err) {
       console.error(errorMessage, err);
       alert('Không kết nối được tới máy chủ. Vui lòng thử lại.');
+      return false;
     }
   };
 
@@ -285,8 +292,21 @@ export function App() {
   const handleApproveLostReport = (id: number, status: 'APPROVED' | 'REJECTED') =>
     runAction(() => apiFetch(`/lost-reports/${id}/status`, jsonBody('PUT', { Status: status })), 'Không thể duyệt bài báo mất.');
 
-  const handleUpdateItemStatus = (id: number, status: string) =>
-    runAction(() => apiFetch(`/items/${id}`, jsonBody('PUT', { Status: status })), 'Không thể cập nhật trạng thái đồ vật.');
+  const handleMoveItem = (id: number, storageLocationId: number) =>
+    runAction(() => apiFetch(`/items/${id}`, jsonBody('PUT', { StorageLocationID: storageLocationId })), 'Không thể chuyển kho.');
+
+  const handleCancelClaim = (id: number) => {
+    if (!window.confirm('Bạn muốn hủy yêu cầu nhận đồ này?')) return;
+    return runAction(() => apiFetch(`/claims/${id}/cancel`, { method: 'PUT' }), 'Không thể hủy yêu cầu nhận đồ.');
+  };
+
+  const handleConfirmReceived = (id: number, byStaff = false) => {
+    const question = byStaff
+      ? 'Bạn đã kiểm tra và chắc chắn chủ đồ đã nhận được đồ? Việc này không hoàn tác được.'
+      : 'Bạn đã cầm đồ trên tay và đúng là đồ của bạn? Việc này không hoàn tác được.';
+    if (!window.confirm(question)) return;
+    return runAction(() => apiFetch(`/claims/${id}/confirm-received`, { method: 'PUT' }), 'Không thể xác nhận đã nhận đồ.', 'Đã ghi nhận trao trả hoàn tất.');
+  };
 
   const handleReviewClaim = (id: number, status: 'APPROVED' | 'REJECTED', rejectionReason?: string, returnNotes?: string) =>
     runAction(
@@ -334,6 +354,9 @@ export function App() {
 
   const handleUpdateClassifiedStatus = (postId: number, status: string) =>
     runAction(() => apiFetch(`/classified-posts/${postId}/status`, jsonBody('PUT', { Status: status })), 'Không thể cập nhật trạng thái tin rao vặt.');
+
+  const handleDeleteClassifiedPost = (postId: number) =>
+    runAction(() => apiFetch(`/classified-posts/${postId}`, { method: 'DELETE' }), 'Không thể xóa bài đăng.', 'Đã xóa bài đăng.');
 
   const handleAddClassifiedComment = (postId: number, commentText: string) =>
     runAction(() => apiFetch(`/classified-posts/${postId}/comments`, jsonBody('POST', { CommentText: commentText })), 'Không thể gửi bình luận.');
@@ -398,8 +421,9 @@ export function App() {
                     classifiedPosts={classifiedPosts}
                     classifiedCategories={classifiedCategories}
                     onApproveLostReport={handleApproveLostReport}
-                    onUpdateItemStatus={handleUpdateItemStatus}
+                    onMoveItem={handleMoveItem}
                     onReviewClaim={handleReviewClaim}
+                    onConfirmReceived={(id) => handleConfirmReceived(id, true)}
                     onAddCategory={handleAddCategory}
                     onAddLocation={handleAddLocation}
                     onApproveClassifiedPost={handleUpdateClassifiedStatus}
@@ -424,6 +448,7 @@ export function App() {
                   onAssignPost={handleAssignClassifiedPost}
                   onCancelAssignPost={handleCancelAssignClassifiedPost}
                   onUpdateStatus={handleUpdateClassifiedStatus}
+                  onDeletePost={handleDeleteClassifiedPost}
                   onAddComment={handleAddClassifiedComment}
                   onDeleteComment={handleDeleteClassifiedComment}
                   onReportPost={handleReportClassifiedPost}
@@ -450,6 +475,8 @@ export function App() {
                   onAddLostReport={handleAddLostReport}
                   onAddFoundReport={handleAddFoundReport}
                   onSubmitClaim={handleSubmitClaim}
+                  onCancelClaim={handleCancelClaim}
+                  onConfirmReceived={(id) => handleConfirmReceived(id)}
                   onCompleteLostReport={handleCompleteLostReport}
                   onHandoverItem={handleHandoverItem}
                   detailToOpen={detailToOpen}
