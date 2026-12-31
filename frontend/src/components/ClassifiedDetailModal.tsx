@@ -32,6 +32,7 @@ interface ClassifiedDetailModalProps {
   onAddComment: (postId: number, commentText: string) => Promise<void> | void;
   onDeleteComment: (postId: number, commentId: number) => Promise<void> | void;
   onOpenReport: (post: ClassifiedPost) => void;
+  onOpenChat: (userId: number, userName: string) => void;
   inline?: boolean;
 }
 
@@ -46,6 +47,7 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
   onAddComment,
   onDeleteComment,
   onOpenReport,
+  onOpenChat,
   inline = false
 }) => {
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
@@ -100,6 +102,7 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
   };
 
   const handleCancelAssign = async () => {
+    if (!window.confirm(isAssigned ? 'Bạn muốn hủy nhận việc này?' : 'Bạn muốn hủy người đang nhận? Đơn sẽ mở lại cho người khác nhận.')) return;
     try {
       setActionLoading(true);
       await onCancelAssignPost(post.PostID);
@@ -332,6 +335,11 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
 
               {/* Nút liên hệ */}
               <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
+                {currentUser && !isAuthor && (
+                  <button className="btn btn-emerald btn-sm" onClick={() => onOpenChat(post.UserID, post.UserName || 'Người đăng')}>
+                    <MessageSquare size={14} /> Nhắn tin
+                  </button>
+                )}
                 {effectivePhone && (
                   <a
                     href={`tel:${effectivePhone}`}
@@ -379,16 +387,26 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
                     Thời gian nhận: {new Date(post.AcceptedAt).toLocaleString('vi-VN')}
                   </div>
                 )}
-                {isAssigned && (
-                  <button
-                    className="btn btn-secondary btn-sm"
-                    style={{ marginTop: '0.5rem', color: '#f87171' }}
-                    onClick={handleCancelAssign}
-                    disabled={actionLoading}
-                  >
-                    Hủy tham gia giao dịch
-                  </button>
-                )}
+                <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem', flexWrap: 'wrap' }}>
+                  {isAuthor && (
+                    <button
+                      className="btn btn-emerald btn-sm"
+                      onClick={() => onOpenChat(post.AssignedToUserID!, post.AssignedUserName || 'Người nhận việc')}
+                    >
+                      <MessageSquare size={14} /> Nhắn tin
+                    </button>
+                  )}
+                  {(isAssigned || isAuthor) && post.Status === 'IN_PROGRESS' && (
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      style={{ color: '#f87171' }}
+                      onClick={handleCancelAssign}
+                      disabled={actionLoading}
+                    >
+                      {isAssigned ? 'Hủy tham gia giao dịch' : 'Hủy người nhận này'}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
