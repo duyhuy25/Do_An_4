@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { Pagination, usePagination } from './Pagination';
 import { getPostTypeMeta } from '../classifiedMeta';
 import {
   FileText,
@@ -37,6 +38,8 @@ import {
   ClassifiedCategory,
   FoundReport
 } from '../types';
+
+const ROWS_PER_PAGE = 5;
 
 interface AdminDashboardProps {
   stats: AdminStats;
@@ -119,6 +122,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (classifiedFilterStatus === 'ALL') return true;
     return p.Status === classifiedFilterStatus;
   });
+
+  const filteredItems = items.filter((i) => {
+    if (itemsFilter === 'STORED') return i.Status === 'STORED';
+    if (itemsFilter === 'RETURNED') return i.Status === 'RETURNED';
+    return i.Status === 'STORED' || i.Status === 'RETURNED';
+  });
+
+  // Phân trang cho từng bảng
+  const lostPages = usePagination(lostReports, ROWS_PER_PAGE);
+  const foundPages = usePagination(foundReports, ROWS_PER_PAGE);
+  const classifiedPages = usePagination(filteredClassified, ROWS_PER_PAGE, classifiedFilterStatus);
+  const itemPages = usePagination(filteredItems, ROWS_PER_PAGE, itemsFilter);
+  const claimPages = usePagination(claims, ROWS_PER_PAGE);
+  const reportPages = usePagination(userReports, ROWS_PER_PAGE);
+  const categoryPages = usePagination(categories, ROWS_PER_PAGE);
+  const classifiedCategoryPages = usePagination(classifiedCategories, ROWS_PER_PAGE);
+  const locationPages = usePagination(locations, ROWS_PER_PAGE);
+  const logPages = usePagination(auditLogs, ROWS_PER_PAGE);
 
 
   return (
@@ -275,7 +296,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </tr>
             </thead>
             <tbody>
-              {lostReports.map((r) => (
+              {lostPages.rows.map((r) => (
                 <tr key={r.LostReportID}>
                   <td><strong>#LR-{r.LostReportID}</strong></td>
                   <td>
@@ -315,6 +336,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               ))}
             </tbody>
           </table>
+          <Pagination {...lostPages.pager} />
         </div>
       )}
 
@@ -352,7 +374,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  foundReports.map((fr) => (
+                  foundPages.rows.map((fr) => (
                     <tr key={fr.FoundReportID}>
                       <td>
                         <strong>#FR-{fr.FoundReportID}</strong>
@@ -436,6 +458,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </tbody>
             </table>
+            <Pagination {...foundPages.pager} />
           </div>
         </div>
       )}
@@ -488,7 +511,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  filteredClassified.map((post) => {
+                  classifiedPages.rows.map((post) => {
                     const typeMeta = getPostTypeMeta(post.PostType);
                     return (
                       <tr key={post.PostID}>
@@ -583,6 +606,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </tbody>
             </table>
+            <Pagination {...classifiedPages.pager} />
           </div>
         </div>
       )}
@@ -635,13 +659,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {items
-                  .filter(i => {
-                    if (itemsFilter === 'STORED') return i.Status === 'STORED';
-                    if (itemsFilter === 'RETURNED') return i.Status === 'RETURNED';
-                    return i.Status === 'STORED' || i.Status === 'RETURNED';
-                  })
-                  .map((i) => (
+                {itemPages.rows.map((i) => (
                     <tr key={i.ItemID}>
                       <td><strong style={{ color: '#38bdf8' }}>{i.TrackingCode}</strong></td>
                       <td style={{ fontWeight: 700 }}>
@@ -683,6 +701,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   ))}
               </tbody>
             </table>
+            <Pagination {...itemPages.pager} />
           </div>
         </div>
       )}
@@ -720,7 +739,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  claims.map((c) => (
+                  claimPages.rows.map((c) => (
                     <tr key={c.ClaimID}>
                       <td><strong>#CLM-{c.ClaimID}</strong></td>
                       <td>
@@ -794,6 +813,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 )}
               </tbody>
             </table>
+            <Pagination {...claimPages.pager} />
           </div>
         </div>
       )}
@@ -821,7 +841,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </td>
                 </tr>
               ) : (
-                userReports.map((report) => (
+                reportPages.rows.map((report) => (
                   <tr key={report.ReportID}>
                     <td><strong>#RPT-{report.ReportID}</strong></td>
                     <td style={{ fontWeight: 600 }}>{report.ReportedByName}</td>
@@ -862,6 +882,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               )}
             </tbody>
           </table>
+          <Pagination {...reportPages.pager} />
         </div>
       )}
 
@@ -905,7 +926,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {categories.map((cat) => (
+                  {categoryPages.rows.map((cat) => (
                     <tr key={cat.CategoryID}>
                       <td>#{cat.CategoryID}</td>
                       <td style={{ fontWeight: 700 }}>{cat.CategoryName}</td>
@@ -914,6 +935,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   ))}
                 </tbody>
               </table>
+              <Pagination {...categoryPages.pager} />
             </div>
           </div>
 
@@ -954,7 +976,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {classifiedCategories.map((cc) => (
+                  {classifiedCategoryPages.rows.map((cc) => (
                     <tr key={cc.ClassifiedCategoryID}>
                       <td>#{cc.ClassifiedCategoryID}</td>
                       <td style={{ fontWeight: 700 }}>{cc.CategoryName}</td>
@@ -963,6 +985,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   ))}
                 </tbody>
               </table>
+              <Pagination {...classifiedCategoryPages.pager} />
             </div>
           </div>
 
@@ -1010,7 +1033,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </tr>
                 </thead>
                 <tbody>
-                  {locations.map((loc) => (
+                  {locationPages.rows.map((loc) => (
                     <tr key={loc.LocationID}>
                       <td>#{loc.LocationID}</td>
                       <td style={{ fontWeight: 700 }}>{loc.LocationName} {loc.Building ? `(${loc.Building})` : ''}</td>
@@ -1019,6 +1042,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   ))}
                 </tbody>
               </table>
+              <Pagination {...locationPages.pager} />
             </div>
           </div>
         </div>
@@ -1038,7 +1062,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               </tr>
             </thead>
             <tbody>
-              {auditLogs.map((log) => (
+              {logPages.rows.map((log) => (
                 <tr key={log.LogID}>
                   <td>#LOG-{log.LogID}</td>
                   <td>
@@ -1051,6 +1075,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               ))}
             </tbody>
           </table>
+          <Pagination {...logPages.pager} />
         </div>
       )}
 
