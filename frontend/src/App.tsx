@@ -284,6 +284,22 @@ export function App() {
     return runAction(() => apiFetch(`/lost-reports/${id}/complete`, { method: 'PUT' }), 'Không thể hoàn tất tin báo mất.', 'Đã hoàn tất. Bạn xem lại tin trong mục Tin Của Tôi, phần Đã kết thúc.');
   };
 
+  // Ẩn / hiện lại / xóa tin của chính mình trong mục "Tin Của Tôi"
+  const ownPostPath = (kind: 'lost' | 'item', id: number) => (kind === 'lost' ? `/lost-reports/${id}` : `/items/${id}`);
+
+  const handleSetPostHidden = (kind: 'lost' | 'item', id: number, hidden: boolean) => {
+    const question = hidden
+      ? 'Ẩn tin này? Người khác sẽ không thấy tin nữa. Bạn xem lại trong "Tin Của Tôi", phần Đã kết thúc; muốn hiện lại thì tin cần được duyệt lại.'
+      : 'Hiện lại tin này? Tin sẽ hiển thị sau khi được duyệt.';
+    if (!window.confirm(question)) return;
+    return runAction(() => apiFetch(`${ownPostPath(kind, id)}/visibility`, jsonBody('PUT', { Hidden: hidden })), 'Không thể ẩn hoặc hiện lại tin.');
+  };
+
+  const handleDeleteOwnPost = (kind: 'lost' | 'item', id: number) => {
+    if (!window.confirm('Xóa hẳn tin này cùng ảnh? Việc này không hoàn tác được.')) return;
+    return runAction(() => apiFetch(ownPostPath(kind, id), { method: 'DELETE' }), 'Không thể xóa tin.', 'Đã xóa tin.');
+  };
+
   const handleHandoverItem = (id: number) => {
     if (!window.confirm('Bạn đã trả đồ cho chủ? Tin sẽ rời danh sách chung, chuyển vào "Tin Của Tôi" và không mở lại được.')) return;
     return runAction(() => apiFetch(`/items/${id}/handover`, { method: 'PUT' }), 'Không thể xác nhận đã trả đồ.', 'Cảm ơn bạn! Bạn xem lại tin trong mục Tin Của Tôi, phần Đã kết thúc.');
@@ -479,6 +495,8 @@ export function App() {
                   onConfirmReceived={(id) => handleConfirmReceived(id)}
                   onCompleteLostReport={handleCompleteLostReport}
                   onHandoverItem={handleHandoverItem}
+                  onSetPostHidden={handleSetPostHidden}
+                  onDeleteOwnPost={handleDeleteOwnPost}
                   detailToOpen={detailToOpen}
                   onDetailOpened={() => setDetailToOpen(null)}
                   onOpenChat={(id, name) => setChatTarget({ id, name })}
