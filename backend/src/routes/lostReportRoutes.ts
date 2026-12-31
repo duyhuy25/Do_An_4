@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { sql, config, addAuditLog, withTransaction } from '../config/db';
-import { uploadImages, removeUploadedFiles } from '../middleware/uploadImages';
+import { uploadImages, removeUploadedFiles, removeStoredImages } from '../middleware/uploadImages';
 import { optionalAuth, requireAuth, requireStaff, isStaffRole } from '../middleware/optionalAuth';
 import { generateMatchSuggestions } from '../services/matching';
 import { notifyUser } from '../services/notifications';
@@ -44,9 +44,9 @@ router.get('/lost-reports', optionalAuth, async (req: Request, res: Response) =>
     let query = `${LOST_SELECT} WHERE 1 = 1`;
     const request = pool.request();
 
-    // Tin chờ duyệt / bị từ chối chỉ hiển thị với tác giả và Admin/Staff.
+    // Tin chờ duyệt, bị từ chối hoặc đã ẩn (CLOSED) chỉ hiển thị với tác giả và Admin/Staff.
     if (!isStaffRole(req.authUser?.roleId)) {
-      query += ` AND (lr.Status IN ('APPROVED', 'FOUND', 'CLOSED')`;
+      query += ` AND (lr.Status IN ('APPROVED', 'FOUND')`;
       if (req.authUser) {
         query += ' OR lr.UserID = @viewerUserId';
         request.input('viewerUserId', sql.Int, req.authUser.userId);
@@ -56,11 +56,11 @@ router.get('/lost-reports', optionalAuth, async (req: Request, res: Response) =>
 
     if (search) {
       query += ` AND (LOWER(lr.Title) LIKE '%' + LOWER(@search) + '%' OR LOWER(lr.Description) LIKE '%' + LOWER(@search) + '%')`;
-      request.input('search', sql.NVarChar(200), search.toString());
+      request.input('search', sql.NVarChar(200), search.toString().slice(0, 200));
     }
     if (categoryId) {
       query += ` AND lr.CategoryID = @categoryId`;
-      request.input('categoryId', sql.Int, Number(categoryId));
+      request.input('categoryId', sql.Int, readId(categoryId, 'Danh mục'));
     }
     if (status) {
       query += ` AND lr.Status = @status`;
@@ -158,6 +158,80 @@ router.put('/lost-reports/:id/complete', requireAuth, async (req: Request, res: 
     return res.json(await loadLostReport(id));
   } catch (error) {
     return sendError(res, error, 'Không thể hoàn tất tin báo mất.');
+  }
+});
+
+// PUT /lost-reports/:id/visibility: người đăng ẩn tin (CLOSED) hoặc hiện lại (chờ duyệt lại)
+router.put('/lost-reports/:id/visibility', requireAuth, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const userId = req.authUser!.userId;
+  const { Hidden } = req.body;
+  if (typeof Hidden !== 'boolean') return res.status(400).json({ message: 'Thiếu lựa chọn ẩn hoặc hiện lại tin.' });
+
+  try {
+    await withTransaction(async (newRequest) => {
+      const update = await newRequest()
+        .input('LostReportID', sql.Int, id)
+        .input('UserID', sql.Int, userId)
+        .input('Hidden', sql.Bit, Hidden)
+        .query(`
+          UPDATE LostReports
+          SET Status = CASE WHEN @Hidden = 1 THEN 'CLOSED' ELSE 'PENDING' END, UpdatedAt = GETDATE()
+          WHERE LostReportID = @LostReportID AND UserID = @UserID
+            AND ((@Hidden = 1 AND Status IN ('PENDING', 'APPROVED')) OR (@Hidden = 0 AND Status = 'CLOSED'))
+        `);
+      if (update.rowsAffected[0] === 0) {
+        throw new HttpError(409, Hidden
+          ? 'Chỉ người đăng mới được ẩn tin, và tin phải đang hiển thị hoặc chờ duyệt.'
+          : 'Chỉ người đăng mới được hiện lại tin, và tin phải đang ẩn.');
+      }
+      // Xóa gợi ý còn chờ để khi hiện lại hệ thống so khớp lại từ đầu.
+      if (Hidden) {
+        await newRequest().input('LostReportID', sql.Int, id)
+          .query(`DELETE FROM MatchSuggestions WHERE LostReportID = @LostReportID AND Status = 'PENDING'`);
+      }
+    });
+    await addAuditLog(Hidden ? 'HIDE_LOST_REPORT' : 'RELIST_LOST_REPORT', 'LostReports', id, userId, `Người đăng ${Hidden ? 'ẩn' : 'hiện lại'} tin báo mất #${id}`);
+    return res.json(await loadLostReport(id));
+  } catch (error) {
+    return sendError(res, error, 'Không thể ẩn hoặc hiện lại tin báo mất.');
+  }
+});
+
+// DELETE /lost-reports/:id: người đăng xóa hẳn tin báo mất của mình
+router.delete('/lost-reports/:id', requireAuth, async (req: Request, res: Response) => {
+  const id = Number(req.params.id);
+  const userId = req.authUser!.userId;
+
+  try {
+    const { title, images } = await withTransaction(async (newRequest) => {
+      const report = (await newRequest().input('LostReportID', sql.Int, id).query(`
+        SELECT lr.UserID, lr.Title,
+               (SELECT COUNT(*) FROM Reports r WHERE r.LostReportID = lr.LostReportID AND r.Status IN ('PENDING', 'PROCESSING')) AS OpenReports,
+               (SELECT COUNT(*) FROM MatchSuggestions ms WHERE ms.LostReportID = lr.LostReportID AND ms.Status = 'CONFIRMED') AS Confirmed
+        FROM LostReports lr WITH (UPDLOCK)
+        WHERE lr.LostReportID = @LostReportID
+      `)).recordset[0];
+      if (!report) throw new HttpError(404, 'Không tìm thấy báo mất đồ.');
+      if (report.UserID !== userId) throw new HttpError(403, 'Chỉ người đăng mới được xóa tin.');
+      if (report.OpenReports > 0) throw new HttpError(409, 'Tin đang có báo cáo vi phạm chờ xử lý nên chưa thể xóa. Bạn có thể ẩn tin.');
+      if (report.Confirmed > 0) throw new HttpError(409, 'Tin đã gắn với một lần trao trả đồ nên được giữ lại làm lịch sử.');
+
+      const stored = await newRequest().input('LostReportID', sql.Int, id).query('SELECT ImageURL FROM ItemImages WHERE LostReportID = @LostReportID');
+      await newRequest().input('LostReportID', sql.Int, id).query(`
+        UPDATE Reports SET LostReportID = NULL WHERE LostReportID = @LostReportID;
+        DELETE FROM MatchSuggestions WHERE LostReportID = @LostReportID;
+        DELETE FROM ItemImages WHERE LostReportID = @LostReportID;
+        DELETE FROM LostReports WHERE LostReportID = @LostReportID;
+      `);
+      return { title: report.Title as string, images: stored.recordset.map((row) => row.ImageURL as string) };
+    });
+
+    removeStoredImages(images);
+    await addAuditLog('DELETE_LOST_REPORT', 'LostReports', id, userId, `Người đăng xóa tin báo mất #${id}: ${title}`);
+    return res.json({ message: 'Đã xóa tin báo mất.' });
+  } catch (error) {
+    return sendError(res, error, 'Không thể xóa tin báo mất.');
   }
 });
 
