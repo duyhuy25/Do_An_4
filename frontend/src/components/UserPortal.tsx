@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { resolveImageUrl } from '../api';
 import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, Handshake, LogIn, MessageSquare, CheckCircle } from 'lucide-react';
 import { Pagination, useGridColumns, usePagination } from './Pagination';
@@ -26,9 +26,11 @@ interface UserPortalProps {
   claims: Claim[];
   currentUser: User | null;
   onOpenAuth: () => void;
-  onAddLostReport: (data: any) => void;
-  onAddFoundReport: (data: any) => void;
-  onSubmitClaim: (data: any) => void;
+  onAddLostReport: (data: any) => Promise<boolean>;
+  onAddFoundReport: (data: any) => Promise<boolean>;
+  onSubmitClaim: (data: any) => Promise<boolean>;
+  onCancelClaim: (id: number) => void;
+  onConfirmReceived: (id: number) => void;
   onCompleteLostReport: (id: number) => void;
   onHandoverItem: (id: number) => void;
   detailToOpen: LostFoundDetail | null; // tin cần mở ngay khi bấm từ chat
@@ -51,6 +53,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   onAddLostReport,
   onAddFoundReport,
   onSubmitClaim,
+  onCancelClaim,
+  onConfirmReceived,
   onCompleteLostReport,
   onHandoverItem,
   detailToOpen,
@@ -74,6 +78,19 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     setSelectedDetail(detailToOpen);
     onDetailOpened();
   }, [detailToOpen]);
+
+  // Chỉ đóng form khi gửi thành công, để người dùng không mất nội dung đã nhập.
+  // Đang gửi thì bỏ qua các lần bấm thêm để không tạo tin trùng.
+  const isSubmitting = useRef(false);
+  const submitForm = async (send: () => Promise<boolean>, onSuccess: () => void) => {
+    if (isSubmitting.current) return;
+    isSubmitting.current = true;
+    try {
+      if (await send()) onSuccess();
+    } finally {
+      isSubmitting.current = false;
+    }
+  };
 
   const requireAuthAction = (action: () => void) => {
     if (!currentUser) {
@@ -211,7 +228,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           }}
         />
         <span className={`card-badge badge-status-${item.Status.toLowerCase()}`}>
-          {item.Status === 'STORED' ? '🏢 Đang lưu kho' : item.Status === 'FOUND' ? '👤 Người nhặt giữ' : item.Status === 'RETURNED' || item.Status === 'CLAIMED' ? '✅ Đã trao trả' : item.Status}
+          {item.AwaitingHandover ? '🤝 Chờ chủ xác nhận' : item.Status === 'STORED' ? '🏢 Đang lưu kho' : item.Status === 'FOUND' ? '👤 Người nhặt giữ' : item.Status === 'RETURNED' || item.Status === 'CLAIMED' ? '✅ Đã trao trả' : item.Status === 'RECEIVED' ? '📥 Kho đã nhận' : item.Status === 'VERIFYING' ? '🔎 Đang xác minh' : 'Đã đóng'}
         </span>
       </div>
 
@@ -225,7 +242,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
 
         <div className="card-meta">
           <div className="card-meta-item">
-            <MapPin size={14} /> Nơi nhặt: <strong style={{ color: '#f8fafc' }}>{item.LocationName}</strong>
+            <MapPin size={14} /> Nơi nhặt: <strong style={{ color: '#f8fafc' }}>{item.LocationName || 'Chưa rõ'}</strong>
           </div>
           {item.Status === 'FOUND' ? (
             <div className="card-meta-item">
@@ -260,7 +277,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             <MessageSquare size={14} /> Nhắn Tin
           </button>
         )}
-        {mine && item.Status === 'FOUND' && item.FoundReportStatus === 'APPROVED' && (
+        {mine && item.Status === 'FOUND' && item.FoundReportStatus === 'APPROVED' && !item.AwaitingHandover && (
           <button className="btn btn-emerald btn-sm" onClick={() => onHandoverItem(item.ItemID)} title="Ẩn tin vì bạn đã trả đồ cho chủ">
             <CheckCircle size={14} /> Đã trả đồ
           </button>
@@ -269,8 +286,12 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 700 }}>{item.Status === 'RETURNED' || item.Status === 'CLAIMED' ? 'Đã trao trả' : 'Đã đóng'}</span>
         ) : currentUser && item.FoundByUserID === currentUser.UserID ? (
           <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 700 }}>
-            {item.FoundReportStatus === 'PENDING' ? 'Tin của bạn đang chờ duyệt' : item.FoundReportStatus === 'REJECTED' ? 'Tin của bạn bị từ chối' : 'Bạn là người nhặt'}
+            {item.FoundReportStatus === 'PENDING' ? 'Tin của bạn đang chờ duyệt' : item.FoundReportStatus === 'REJECTED' ? 'Tin của bạn bị từ chối' : item.AwaitingHandover ? 'Chờ chủ đồ xác nhận đã nhận' : 'Bạn là người nhặt'}
           </span>
+        ) : claims.some((c) => c.ItemID === item.ItemID && c.UserID === currentUser?.UserID && c.AwaitingHandover) ? (
+          <button className="btn btn-primary btn-sm" onClick={() => setActiveTab('my-claims')}>
+            <CheckCircle size={14} /> Xác nhận đã nhận
+          </button>
         ) : claims.some((c) => c.ItemID === item.ItemID && (c.Status === 'PENDING' || c.Status === 'VERIFYING')) ? (
           <span style={{ fontSize: '0.8rem', color: '#fbbf24', fontWeight: 700 }}>Đã gửi yêu cầu, chờ xác minh</span>
         ) : (
@@ -556,9 +577,39 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                       <td style={{ maxWidth: 320 }}>{c.OwnershipEvidence}</td>
                       <td>{new Date(c.SubmittedAt).toLocaleString('vi-VN')}</td>
                       <td>
-                        <span className={`card-badge badge-status-${c.Status.toLowerCase()}`}>
-                          {c.Status === 'PENDING' ? 'Đang chờ CTSV xác minh' : c.Status === 'APPROVED' ? 'Đã duyệt nhận' : c.Status === 'VERIFYING' ? 'Đang xác minh' : c.Status === 'REJECTED' ? 'Bị từ chối' : c.Status === 'CANCELLED' ? 'Đã hủy' : c.Status}
+                        <span className={`table-badge badge-status-${c.Status.toLowerCase()}`}>
+                          {c.Status === 'PENDING' ? 'Đang chờ CTSV xác minh' : c.AwaitingHandover ? 'Đã duyệt, chờ bạn nhận đồ' : c.Status === 'APPROVED' ? 'Đã nhận đồ' : c.Status === 'VERIFYING' ? 'Đang xác minh' : c.Status === 'REJECTED' ? 'Bị từ chối' : c.Status === 'CANCELLED' ? 'Đã hủy' : c.Status}
                         </span>
+                        {['REJECTED', 'CANCELLED'].includes(c.Status) && c.RejectionReason && (
+                          <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginTop: 4 }}>{c.RejectionReason}</div>
+                        )}
+                        {c.AwaitingHandover && c.UserID === currentUser.UserID && (
+                          <div style={{ marginTop: 6 }}>
+                            <div style={{ fontSize: '0.75rem', color: '#94a3b8', marginBottom: 6 }}>
+                              {c.ItemStatus === 'FOUND'
+                                ? `Người nhặt: ${c.FinderName || 'Chưa rõ'}${c.FinderPhone ? ` (SĐT ${c.FinderPhone})` : ''}`
+                                : `Nơi nhận: ${c.StorageName || 'văn phòng/kho'}`}
+                            </div>
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <button className="btn btn-emerald btn-sm" onClick={() => onConfirmReceived(c.ClaimID)}>
+                                <CheckCircle size={14} /> Đã nhận được đồ
+                              </button>
+                              {c.ItemStatus === 'FOUND' && c.FoundByUserID && (
+                                <button className="btn btn-secondary btn-sm" onClick={() => onOpenChat(c.FoundByUserID!, c.FinderName || 'Người nhặt đồ')}>
+                                  <MessageSquare size={14} /> Nhắn tin
+                                </button>
+                              )}
+                              <button className="btn btn-secondary btn-sm" style={{ color: '#f87171' }} onClick={() => onCancelClaim(c.ClaimID)}>
+                                Không phải đồ của tôi
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        {['PENDING', 'VERIFYING'].includes(c.Status) && (
+                          <button className="btn btn-secondary btn-sm" style={{ marginLeft: 8, color: '#f87171' }} onClick={() => onCancelClaim(c.ClaimID)}>
+                            Hủy yêu cầu
+                          </button>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -577,10 +628,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           locations={locations}
           onClose={() => setShowLostModal(false)}
           onSubmit={(data) => {
-            onAddLostReport(data);
-            setShowLostModal(false);
-            setShowFinished(false);
-            setActiveTab('mine');
+            submitForm(() => onAddLostReport(data), () => {
+              setShowLostModal(false);
+              setShowFinished(false);
+              setActiveTab('mine');
+            });
           }}
         />
       )}
@@ -592,10 +644,11 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           storageLocations={storageLocations}
           onClose={() => setShowFoundModal(false)}
           onSubmit={(data) => {
-            onAddFoundReport(data);
-            setShowFoundModal(false);
-            setShowFinished(false);
-            setActiveTab('mine');
+            submitForm(() => onAddFoundReport(data), () => {
+              setShowFoundModal(false);
+              setShowFinished(false);
+              setActiveTab('mine');
+            });
           }}
         />
       )}
@@ -605,8 +658,10 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           item={claimItem}
           onClose={() => setClaimItem(null)}
           onSubmit={(data) => {
-            onSubmitClaim(data);
-            setClaimItem(null);
+            submitForm(() => onSubmitClaim(data), () => {
+              setClaimItem(null);
+              setActiveTab('my-claims');
+            });
           }}
         />
       )}
@@ -643,6 +698,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                 )}
                 {selectedDetail.data.DistinguishingFeatures && (
                   <div><strong>Đặc điểm nhận dạng:</strong> {selectedDetail.data.DistinguishingFeatures}</div>
+                )}
+                {selectedDetail.data.HasHiddenFeatures && (
+                  <div style={{ color: '#94a3b8', fontSize: '0.85rem' }}>🔒 Đặc điểm nhận dạng được giữ kín để đối chiếu. Nếu là chủ, hãy mô tả đặc điểm khi gửi yêu cầu nhận đồ.</div>
                 )}
                 {selectedDetail.data.IdentifyingFeatures && (
                   <div><strong>Đặc điểm nhận dạng:</strong> {selectedDetail.data.IdentifyingFeatures}</div>
