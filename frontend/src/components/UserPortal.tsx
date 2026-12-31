@@ -1,11 +1,17 @@
 import React, { useState } from 'react';
 import { resolveImageUrl } from '../api';
-import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, Handshake, LogIn, MessageSquare } from 'lucide-react';
+import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, Handshake, LogIn, MessageSquare, CheckCircle } from 'lucide-react';
 import { Pagination, useGridColumns, usePagination } from './Pagination';
 import { LostReport, Item, Category, Location, StorageLocation, MatchSuggestion, Claim, User } from '../types';
 import { ReportLostModal } from './ReportLostModal';
 import { ReportFoundModal } from './ReportFoundModal';
 import { ClaimModal } from './ClaimModal';
+
+// Tin đã xong (đã tìm thấy / đã trao trả) chỉ còn trong mục "Tin của tôi" của người đăng
+const DONE_LOST_STATUSES = ['FOUND', 'CLOSED'];
+const DONE_ITEM_STATUSES = ['CLAIMED', 'RETURNED', 'EXPIRED', 'DISPOSED'];
+
+type MyPost = { finished: boolean } & ({ kind: 'lost'; data: LostReport } | { kind: 'item'; data: Item });
 
 const CARD_ROWS_PER_PAGE = 2;
 const TABLE_ROWS_PER_PAGE = 3;
@@ -23,6 +29,8 @@ interface UserPortalProps {
   onAddLostReport: (data: any) => void;
   onAddFoundReport: (data: any) => void;
   onSubmitClaim: (data: any) => void;
+  onCompleteLostReport: (id: number) => void;
+  onHandoverItem: (id: number) => void;
   onOpenChat: (userId: number, userName: string) => void;
 }
 
@@ -39,13 +47,16 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   onAddLostReport,
   onAddFoundReport,
   onSubmitClaim,
+  onCompleteLostReport,
+  onHandoverItem,
   onOpenChat
 }) => {
-  const [activeTab, setActiveTab] = useState<'lost' | 'found' | 'my-claims' | 'matches'>('lost');
+  const [activeTab, setActiveTab] = useState<'lost' | 'found' | 'mine' | 'my-claims' | 'matches'>('lost');
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedLocation, setSelectedLocation] = useState<string>('ALL');
 
+  const [showFinished, setShowFinished] = useState(false);
   const [showLostModal, setShowLostModal] = useState(false);
   const [showFoundModal, setShowFoundModal] = useState(false);
   const [claimItem, setClaimItem] = useState<Item | null>(null);
@@ -59,8 +70,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     }
   };
 
-  // Lọc bài báo mất
-  const filteredLost = lostReports.filter((r) => {
+  // Bài báo mất khớp bộ lọc
+  const searchedLost = lostReports.filter((r) => {
     const matchesSearch =
       r.Title.toLowerCase().includes(search.toLowerCase()) ||
       (r.Description && r.Description.toLowerCase().includes(search.toLowerCase())) ||
@@ -74,15 +85,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     return resolveImageUrl(url);
   };
 
-  const isAdminOrStaff = currentUser && (
-    currentUser.RoleName === 'Admin' ||
-    currentUser.RoleName === 'Staff' ||
-    currentUser.RoleID === 3 ||
-    currentUser.RoleID === 2
-  );
 
-  // Lọc vật phẩm đã nhặt
-  const filteredItems = items.filter((i) => {
+  // Vật phẩm đã nhặt khớp bộ lọc
+  const searchedItems = items.filter((i) => {
     const matchesSearch =
       i.ItemName.toLowerCase().includes(search.toLowerCase()) ||
       (i.Description && i.Description.toLowerCase().includes(search.toLowerCase())) ||
@@ -93,13 +98,179 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     return matchesSearch && matchesCategory && matchesLocation;
   });
 
+  // Danh sách chung chỉ gồm tin đã duyệt và đang mở
+  const filteredLost = searchedLost.filter((r) => r.Status === 'APPROVED');
+  const filteredItems = searchedItems.filter(
+    (i) => !DONE_ITEM_STATUSES.includes(i.Status) && !['PENDING', 'REJECTED'].includes(i.FoundReportStatus || '')
+  );
+
+  // "Tin của tôi": mọi tin do tài khoản đang đăng nhập đăng, kể cả tin chờ duyệt và tin đã xong
+  const myPosts: MyPost[] = currentUser
+    ? [
+        ...searchedLost
+          .filter((r) => r.UserID === currentUser.UserID)
+          .map((r): MyPost => ({ kind: 'lost', data: r, finished: r.Status === 'REJECTED' || DONE_LOST_STATUSES.includes(r.Status) })),
+        ...searchedItems
+          .filter((i) => i.FoundByUserID === currentUser.UserID)
+          .map((i): MyPost => ({ kind: 'item', data: i, finished: i.FoundReportStatus === 'REJECTED' || DONE_ITEM_STATUSES.includes(i.Status) }))
+      ].sort((a, b) => new Date(b.data.CreatedAt).getTime() - new Date(a.data.CreatedAt).getTime())
+    : [];
+  const myOpenPosts = myPosts.filter((p) => !p.finished);
+  const myFinishedPosts = myPosts.filter((p) => p.finished);
+  const shownMyPosts = showFinished ? myFinishedPosts : myOpenPosts;
+
   // Phân trang: mỗi trang 2 hàng thẻ, hoặc 3 dòng với danh sách dạng bảng
   const { gridRef, columns, scrollToGrid } = useGridColumns();
   const filterKey = `${search}|${selectedCategory}|${selectedLocation}`;
   const lostPages = usePagination(filteredLost, columns * CARD_ROWS_PER_PAGE, filterKey);
   const itemPages = usePagination(filteredItems, columns * CARD_ROWS_PER_PAGE, filterKey);
+  const myPages = usePagination(shownMyPosts, columns * CARD_ROWS_PER_PAGE, `${filterKey}|${showFinished}`);
   const matchPages = usePagination(matchSuggestions, TABLE_ROWS_PER_PAGE);
   const claimPages = usePagination(claims, TABLE_ROWS_PER_PAGE);
+
+  // mine = true khi thẻ nằm trong mục "Tin của tôi": hiện trạng thái và nút hoàn tất
+  const renderLostCard = (report: LostReport, mine = false) => (
+    <div key={`lost-${report.LostReportID}`} className="item-card">
+      <div className="card-img-wrap">
+        <img
+          src={getImageUrl(report.ImageURL)}
+          alt={report.Title}
+          className="card-img"
+          onError={(e) => {
+            (e.target as HTMLImageElement).src =
+              'https://images.unsplash.com/photo-1584438784894-089d6a62b8fa?auto=format&fit=crop&w=600&q=80';
+          }}
+        />
+        {mine && (
+          <span className={`card-badge badge-status-${report.Status.toLowerCase()}`}>
+            {report.Status === 'APPROVED' ? 'Đã duyệt' : report.Status === 'PENDING' ? 'Chờ duyệt' : report.Status === 'REJECTED' ? 'Bị từ chối' : report.Status === 'FOUND' ? '✅ Đã tìm thấy' : report.Status === 'CLOSED' ? 'Đã đóng' : report.Status}
+          </span>
+        )}
+      </div>
+
+      <div className="card-body">
+        <span className="card-category">{report.CategoryName}</span>
+        <h3 className="card-title">{report.Title}</h3>
+        <p className="card-desc">{report.Description || 'Không có mô tả thêm'}</p>
+
+        <div className="card-meta">
+          <div className="card-meta-item">
+            <MapPin size={14} /> Vị trí: <strong style={{ color: '#f8fafc' }}>{report.LocationName}</strong>
+          </div>
+          <div className="card-meta-item">
+            <Calendar size={14} /> Mất ngày: {new Date(report.LostDate).toLocaleDateString('vi-VN')}
+          </div>
+          {report.RewardAmount && report.RewardAmount > 0 ? (
+            <div className="card-meta-item text-amber" style={{ fontWeight: 700 }}>
+              <Award size={14} /> Hậu tạ: {report.RewardAmount.toLocaleString('vi-VN')} VNĐ
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      <div className="card-footer">
+        <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Người đăng: {currentUser?.UserID === report.UserID ? 'Bạn' : report.UserName}</span>
+        <button
+          className="btn btn-secondary btn-sm"
+          onClick={() => setSelectedDetail({ type: 'lost', data: report })}
+        >
+          <Eye size={14} /> Chi tiết
+        </button>
+        {mine && report.Status === 'APPROVED' && (
+          <button className="btn btn-emerald btn-sm" onClick={() => onCompleteLostReport(report.LostReportID)} title="Ẩn tin vì bạn đã nhận lại được đồ">
+            <CheckCircle size={14} /> Đã nhận lại đồ
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  const renderItemCard = (item: Item, mine = false) => (
+    <div key={`item-${item.ItemID}`} className="item-card">
+      <div className="card-img-wrap">
+        <img
+          src={getImageUrl(item.ImageURL)}
+          alt={item.ItemName}
+          className="card-img"
+          onError={(e) => {
+            (e.target as HTMLImageElement).src =
+              'https://images.unsplash.com/photo-1584438784894-089d6a62b8fa?auto=format&fit=crop&w=600&q=80';
+          }}
+        />
+        <span className={`card-badge badge-status-${item.Status.toLowerCase()}`}>
+          {item.Status === 'STORED' ? '🏢 Đang lưu kho' : item.Status === 'FOUND' ? '👤 Người nhặt giữ' : item.Status === 'RETURNED' || item.Status === 'CLAIMED' ? '✅ Đã trao trả' : item.Status}
+        </span>
+      </div>
+
+      <div className="card-body">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span className="card-category">{item.CategoryName}</span>
+          <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#38bdf8' }}>{item.TrackingCode}</span>
+        </div>
+        <h3 className="card-title">{item.ItemName}</h3>
+        <p className="card-desc">{item.Description || (item.Status === 'FOUND' ? 'Người tìm thấy đang tạm cất giữ' : 'Đang lưu trữ tại kho quản lý')}</p>
+
+        <div className="card-meta">
+          <div className="card-meta-item">
+            <MapPin size={14} /> Nơi nhặt: <strong style={{ color: '#f8fafc' }}>{item.LocationName}</strong>
+          </div>
+          {item.Status === 'FOUND' ? (
+            <div className="card-meta-item">
+              👤 Người nhặt giữ: <strong style={{ color: '#fbbf24' }}>{item.FinderName || 'Sinh viên'}</strong>
+            </div>
+          ) : (
+            <div className="card-meta-item">
+              🏢 Lưu giữ tại: <strong style={{ color: '#a5b4fc' }}>{item.StorageName || 'Kho bảo vệ'}</strong>
+            </div>
+          )}
+          <div className="card-meta-item">
+            <Calendar size={14} /> Nhặt ngày: {new Date(item.FoundDate).toLocaleDateString('vi-VN')}
+          </div>
+        </div>
+      </div>
+
+      <div className="card-footer">
+        <button
+          className="btn btn-secondary btn-sm"
+          onClick={() => setSelectedDetail({ type: 'item', data: item })}
+        >
+          <Eye size={14} /> Xem Chi Tiết
+        </button>
+        {item.Status === 'FOUND' && item.FoundByUserID && currentUser && currentUser.UserID !== item.FoundByUserID && (
+          <button
+            className="btn btn-emerald btn-sm"
+            onClick={() => {
+              onOpenChat(item.FoundByUserID!, item.FinderName || 'Người nhặt đồ');
+            }}
+            title="Nhắn tin với người nhặt đồ"
+          >
+            <MessageSquare size={14} /> Nhắn Tin
+          </button>
+        )}
+        {mine && item.Status === 'FOUND' && item.FoundReportStatus === 'APPROVED' && (
+          <button className="btn btn-emerald btn-sm" onClick={() => onHandoverItem(item.ItemID)} title="Ẩn tin vì bạn đã trả đồ cho chủ">
+            <CheckCircle size={14} /> Đã trả đồ
+          </button>
+        )}
+        {DONE_ITEM_STATUSES.includes(item.Status) ? (
+          <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 700 }}>{item.Status === 'RETURNED' || item.Status === 'CLAIMED' ? 'Đã trao trả' : 'Đã đóng'}</span>
+        ) : currentUser && item.FoundByUserID === currentUser.UserID ? (
+          <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 700 }}>
+            {item.FoundReportStatus === 'PENDING' ? 'Tin của bạn đang chờ duyệt' : item.FoundReportStatus === 'REJECTED' ? 'Tin của bạn bị từ chối' : 'Bạn là người nhặt'}
+          </span>
+        ) : claims.some((c) => c.ItemID === item.ItemID && (c.Status === 'PENDING' || c.Status === 'VERIFYING')) ? (
+          <span style={{ fontSize: '0.8rem', color: '#fbbf24', fontWeight: 700 }}>Đã gửi yêu cầu, chờ xác minh</span>
+        ) : (
+          <button
+            className="btn btn-primary btn-sm"
+            onClick={() => requireAuthAction(() => setClaimItem(item))}
+          >
+            <Handshake size={14} /> Xin Nhận Lại
+          </button>
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <div className="page-container">
@@ -173,7 +344,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           className={`tab-item ${activeTab === 'lost' ? 'active' : ''}`}
           onClick={() => setActiveTab('lost')}
         >
-          <span>📢 Đồ Cần Tìm (Báo Mất)</span>
+          <span>📢 Đồ Cần Tìm</span>
           <span className="badge-count">{filteredLost.length}</span>
         </button>
 
@@ -181,8 +352,16 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           className={`tab-item ${activeTab === 'found' ? 'active' : ''}`}
           onClick={() => setActiveTab('found')}
         >
-          <span>📦 Đồ Đã Nhặt & Đang Lưu Kho</span>
+          <span>📦 Đồ Đã Nhặt</span>
           <span className="badge-count">{filteredItems.length}</span>
+        </button>
+
+        <button
+          className={`tab-item ${activeTab === 'mine' ? 'active' : ''}`}
+          onClick={() => setActiveTab('mine')}
+        >
+          <span>👤 Tin Của Tôi</span>
+          <span className="badge-count">{myPosts.length}</span>
         </button>
 
         <button
@@ -190,7 +369,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           onClick={() => setActiveTab('matches')}
         >
           <Sparkles size={16} className="text-amber" />
-          <span>Gợi Ý Trùng Khớp Tự Động</span>
+          <span>Gợi Ý Trùng Khớp</span>
           <span className="badge-count badge-amber">{matchSuggestions.length}</span>
         </button>
 
@@ -198,7 +377,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           className={`tab-item ${activeTab === 'my-claims' ? 'active' : ''}`}
           onClick={() => setActiveTab('my-claims')}
         >
-          <span>📋 Yêu Cầu Nhận Đồ Của Tôi</span>
+          <span>📋 Yêu Cầu Nhận Đồ</span>
           <span className="badge-count">{claims.length}</span>
         </button>
       </div>
@@ -215,56 +394,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           ) : (
             <>
             <div className="cards-grid" ref={gridRef}>
-              {lostPages.rows.map((report) => (
-                <div key={report.LostReportID} className="item-card">
-                  <div className="card-img-wrap">
-                    <img
-                      src={getImageUrl(report.ImageURL)}
-                      alt={report.Title}
-                      className="card-img"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src =
-                          'https://images.unsplash.com/photo-1584438784894-089d6a62b8fa?auto=format&fit=crop&w=600&q=80';
-                      }}
-                    />
-                    {(isAdminOrStaff || (currentUser && report.UserID === currentUser.UserID)) && (
-                      <span className={`card-badge badge-status-${report.Status.toLowerCase()}`}>
-                        {report.Status === 'APPROVED' ? 'Đã duyệt' : report.Status === 'PENDING' ? 'Chờ duyệt' : report.Status}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="card-body">
-                    <span className="card-category">{report.CategoryName}</span>
-                    <h3 className="card-title">{report.Title}</h3>
-                    <p className="card-desc">{report.Description || 'Không có mô tả thêm'}</p>
-
-                    <div className="card-meta">
-                      <div className="card-meta-item">
-                        <MapPin size={14} /> Vị trí: <strong style={{ color: '#f8fafc' }}>{report.LocationName}</strong>
-                      </div>
-                      <div className="card-meta-item">
-                        <Calendar size={14} /> Mất ngày: {new Date(report.LostDate).toLocaleDateString('vi-VN')}
-                      </div>
-                      {report.RewardAmount && report.RewardAmount > 0 ? (
-                        <div className="card-meta-item text-amber" style={{ fontWeight: 700 }}>
-                          <Award size={14} /> Hậu tạ: {report.RewardAmount.toLocaleString('vi-VN')} VNĐ
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <div className="card-footer">
-                    <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>Người đăng: {report.UserName}</span>
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => setSelectedDetail({ type: 'lost', data: report })}
-                    >
-                      <Eye size={14} /> Chi tiết
-                    </button>
-                  </div>
-                </div>
-              ))}
+              {lostPages.rows.map((report) => renderLostCard(report))}
             </div>
             <Pagination {...lostPages.pager} onChange={(p) => { lostPages.pager.onChange(p); scrollToGrid(); }} />
             </>
@@ -284,92 +414,49 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           ) : (
             <>
             <div className="cards-grid" ref={gridRef}>
-              {itemPages.rows.map((item) => (
-                <div key={item.ItemID} className="item-card">
-                  <div className="card-img-wrap">
-                    <img
-                      src={getImageUrl(item.ImageURL)}
-                      alt={item.ItemName}
-                      className="card-img"
-                      onError={(e) => {
-                        (e.target as HTMLImageElement).src =
-                          'https://images.unsplash.com/photo-1584438784894-089d6a62b8fa?auto=format&fit=crop&w=600&q=80';
-                      }}
-                    />
-                    <span className={`card-badge badge-status-${item.Status.toLowerCase()}`}>
-                      {item.Status === 'STORED' ? '🏢 Đang lưu kho' : item.Status === 'FOUND' ? '👤 Người nhặt giữ' : item.Status === 'RETURNED' ? '✅ Đã trao trả' : item.Status}
-                    </span>
-                  </div>
-
-                  <div className="card-body">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <span className="card-category">{item.CategoryName}</span>
-                      <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#38bdf8' }}>{item.TrackingCode}</span>
-                    </div>
-                    <h3 className="card-title">{item.ItemName}</h3>
-                    <p className="card-desc">{item.Description || (item.Status === 'FOUND' ? 'Người tìm thấy đang tạm cất giữ' : 'Đang lưu trữ tại kho quản lý')}</p>
-
-                    <div className="card-meta">
-                      <div className="card-meta-item">
-                        <MapPin size={14} /> Nơi nhặt: <strong style={{ color: '#f8fafc' }}>{item.LocationName}</strong>
-                      </div>
-                      {item.Status === 'FOUND' ? (
-                        <div className="card-meta-item">
-                          👤 Người nhặt giữ: <strong style={{ color: '#fbbf24' }}>{item.FinderName || 'Sinh viên'}</strong>
-                        </div>
-                      ) : (
-                        <div className="card-meta-item">
-                          🏢 Lưu giữ tại: <strong style={{ color: '#a5b4fc' }}>{item.StorageName || 'Kho bảo vệ'}</strong>
-                        </div>
-                      )}
-                      <div className="card-meta-item">
-                        <Calendar size={14} /> Nhặt ngày: {new Date(item.FoundDate).toLocaleDateString('vi-VN')}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="card-footer">
-                    <button
-                      className="btn btn-secondary btn-sm"
-                      onClick={() => setSelectedDetail({ type: 'item', data: item })}
-                    >
-                      <Eye size={14} /> Xem Chi Tiết
-                    </button>
-                    {item.Status === 'FOUND' && item.FoundByUserID && currentUser && currentUser.UserID !== item.FoundByUserID && (
-                      <button
-                        className="btn btn-emerald btn-sm"
-                        onClick={() => {
-                          onOpenChat(item.FoundByUserID!, item.FinderName || 'Người nhặt đồ');
-                        }}
-                        title="Nhắn tin với người nhặt đồ"
-                      >
-                        <MessageSquare size={14} /> Nhắn Tin
-                      </button>
-                    )}
-                    {item.Status === 'RETURNED' ? (
-                      <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 700 }}>Đã trao trả</span>
-                    ) : currentUser && item.FoundByUserID === currentUser.UserID ? (
-                      <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 700 }}>
-                        {item.FoundReportStatus === 'PENDING' ? 'Tin của bạn đang chờ duyệt' : item.FoundReportStatus === 'REJECTED' ? 'Tin của bạn bị từ chối' : 'Bạn là người nhặt'}
-                      </span>
-                    ) : claims.some((c) => c.ItemID === item.ItemID && (c.Status === 'PENDING' || c.Status === 'VERIFYING')) ? (
-                      <span style={{ fontSize: '0.8rem', color: '#fbbf24', fontWeight: 700 }}>Đã gửi yêu cầu, chờ xác minh</span>
-                    ) : (
-                      <button
-                        className="btn btn-primary btn-sm"
-                        onClick={() => requireAuthAction(() => setClaimItem(item))}
-                      >
-                        <Handshake size={14} /> Xin Nhận Lại
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
+              {itemPages.rows.map((item) => renderItemCard(item))}
             </div>
             <Pagination {...itemPages.pager} onChange={(p) => { itemPages.pager.onChange(p); scrollToGrid(); }} />
             </>
           )}
         </>
+      )}
+
+      {/* TIN CỦA TÔI: tin do tài khoản đang đăng nhập đăng */}
+      {activeTab === 'mine' && (
+        !currentUser ? (
+          <div className="empty-state">
+            <LogIn size={48} />
+            <h3>Vui lòng đăng nhập để xem tin của bạn</h3>
+            <button className="btn btn-primary" style={{ marginTop: '1rem' }} onClick={onOpenAuth}>
+              Đăng Nhập Ngay
+            </button>
+          </div>
+        ) : (
+          <>
+            <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
+              <button className={`btn btn-sm ${showFinished ? 'btn-secondary' : 'btn-primary'}`} onClick={() => setShowFinished(false)}>
+                Đang mở ({myOpenPosts.length})
+              </button>
+              <button className={`btn btn-sm ${showFinished ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setShowFinished(true)}>
+                Đã kết thúc ({myFinishedPosts.length})
+              </button>
+            </div>
+            {shownMyPosts.length === 0 ? (
+              <div className="empty-state">
+                <AlertCircle size={48} />
+                <h3>{showFinished ? 'Bạn chưa có tin nào đã kết thúc' : 'Bạn không có tin nào đang mở'}</h3>
+              </div>
+            ) : (
+              <>
+                <div className="cards-grid" ref={gridRef}>
+                  {myPages.rows.map((p) => (p.kind === 'lost' ? renderLostCard(p.data, true) : renderItemCard(p.data, true)))}
+                </div>
+                <Pagination {...myPages.pager} onChange={(p) => { myPages.pager.onChange(p); scrollToGrid(); }} />
+              </>
+            )}
+          </>
+        )
       )}
 
       {/* TAB 3: GỢI Ý TRÙNG KHỚP TỰ ĐỘNG */}
@@ -457,7 +544,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                       <td>{new Date(c.SubmittedAt).toLocaleString('vi-VN')}</td>
                       <td>
                         <span className={`card-badge badge-status-${c.Status.toLowerCase()}`}>
-                          {c.Status === 'PENDING' ? 'Đang chờ CTSV xác minh' : c.Status === 'APPROVED' ? 'Đã duyệt nhận' : c.Status}
+                          {c.Status === 'PENDING' ? 'Đang chờ CTSV xác minh' : c.Status === 'APPROVED' ? 'Đã duyệt nhận' : c.Status === 'VERIFYING' ? 'Đang xác minh' : c.Status === 'REJECTED' ? 'Bị từ chối' : c.Status === 'CANCELLED' ? 'Đã hủy' : c.Status}
                         </span>
                       </td>
                     </tr>
@@ -479,6 +566,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           onSubmit={(data) => {
             onAddLostReport(data);
             setShowLostModal(false);
+            setShowFinished(false);
+            setActiveTab('mine');
           }}
         />
       )}
@@ -492,6 +581,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           onSubmit={(data) => {
             onAddFoundReport(data);
             setShowFoundModal(false);
+            setShowFinished(false);
+            setActiveTab('mine');
           }}
         />
       )}
@@ -580,6 +671,10 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                             Vui lòng <span style={{ color: '#38bdf8', cursor: 'pointer', fontWeight: 600 }} onClick={onOpenAuth}>Đăng nhập</span> để liên hệ người nhặt đồ.
                           </div>
                         )}
+                      </div>
+                    ) : DONE_ITEM_STATUSES.includes(selectedDetail.data.Status) ? (
+                      <div style={{ color: '#34d399', fontWeight: 700 }}>
+                        ✅ Hiện trạng: {['RETURNED', 'CLAIMED'].includes(selectedDetail.data.Status) ? 'Đã trao trả cho chủ' : 'Đã đóng'}
                       </div>
                     ) : (
                       <div>
