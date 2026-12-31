@@ -1,8 +1,10 @@
-import { Router, Request, Response } from 'express';
+import { Request, Response } from 'express';
 import { sql, config, addAuditLog } from '../config/db';
 import { requireStaff } from '../middleware/optionalAuth';
+import { STORED_ITEM_COUNT } from '../services/storage';
+import { createRouter, readText, sendError } from '../utils/http';
 
-const router = Router();
+const router = createRouter();
 
 // GET /categories: trả về danh sách danh mục đang kích hoạt
 router.get('/categories', async (req: Request, res: Response) => {
@@ -11,22 +13,29 @@ router.get('/categories', async (req: Request, res: Response) => {
     const result = await pool.request().query(`SELECT * FROM Categories WHERE IsActive = 1 ORDER BY CategoryID`);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải danh mục.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải danh mục.');
   }
 });
 
 // POST /categories: tạo danh mục mới (admin)
 router.post('/categories', requireStaff, async (req: Request, res: Response) => {
-  const { CategoryName, Description } = req.body;
-  if (!CategoryName) {
-    return res.status(400).json({ message: 'Tên danh mục không được để trống.' });
-  }
+  const CategoryName = readText(req.body.CategoryName, 'Tên danh mục', 100, true);
+  const Description = readText(req.body.Description, 'Mô tả', 255);
 
   try {
     const pool = await sql.connect(config);
+    // Danh mục từng bị xóa thì bật lại thay vì báo trùng tên.
+    const restored = await pool.request().input('CategoryName', sql.NVarChar(100), CategoryName).query(`
+      UPDATE Categories SET IsActive = 1 OUTPUT INSERTED.* WHERE CategoryName = @CategoryName AND IsActive = 0
+    `);
+    if (restored.recordset.length > 0) {
+      await addAuditLog('RESTORE_CATEGORY', 'Categories', restored.recordset[0].CategoryID, req.authUser!.userId, `Bật lại danh mục: ${CategoryName}`);
+      return res.status(201).json(restored.recordset[0]);
+    }
+
     const insert = await pool.request()
       .input('CategoryName', sql.NVarChar(100), CategoryName)
-      .input('Description', sql.NVarChar(255), Description || '')
+      .input('Description', sql.NVarChar(255), Description)
       .query(`INSERT INTO Categories (CategoryName, Description, IsActive, CreatedAt)
               OUTPUT INSERTED.CategoryID
               VALUES (@CategoryName, @Description, 1, GETDATE())`);
@@ -37,7 +46,7 @@ router.post('/categories', requireStaff, async (req: Request, res: Response) => 
     const result = await pool.request().input('CategoryID', sql.Int, categoryId).query(`SELECT * FROM Categories WHERE CategoryID = @CategoryID`);
     return res.status(201).json(result.recordset[0]);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tạo danh mục.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tạo danh mục.');
   }
 });
 
@@ -48,23 +57,22 @@ router.get('/locations', async (req: Request, res: Response) => {
     const result = await pool.request().query(`SELECT * FROM Locations WHERE IsActive = 1 ORDER BY LocationID`);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải địa điểm.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải địa điểm.');
   }
 });
 
 // POST /locations: tạo địa điểm mới (admin)
 router.post('/locations', requireStaff, async (req: Request, res: Response) => {
-  const { LocationName, Building, Floor } = req.body;
-  if (!LocationName) {
-    return res.status(400).json({ message: 'Tên địa điểm không được để trống.' });
-  }
+  const LocationName = readText(req.body.LocationName, 'Tên địa điểm', 150, true);
+  const Building = readText(req.body.Building, 'Tòa nhà', 100);
+  const Floor = readText(req.body.Floor, 'Tầng', 50);
 
   try {
     const pool = await sql.connect(config);
     const insert = await pool.request()
       .input('LocationName', sql.NVarChar(150), LocationName)
-      .input('Building', sql.NVarChar(100), Building || '')
-      .input('Floor', sql.NVarChar(50), Floor || '')
+      .input('Building', sql.NVarChar(100), Building)
+      .input('Floor', sql.NVarChar(50), Floor)
       .query(`INSERT INTO Locations (LocationName, Description, Building, Floor, IsActive, CreatedAt)
               OUTPUT INSERTED.LocationID
               VALUES (@LocationName, NULL, @Building, @Floor, 1, GETDATE())`);
@@ -75,7 +83,7 @@ router.post('/locations', requireStaff, async (req: Request, res: Response) => {
     const result = await pool.request().input('LocationID', sql.Int, locationId).query(`SELECT * FROM Locations WHERE LocationID = @LocationID`);
     return res.status(201).json(result.recordset[0]);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tạo địa điểm.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tạo địa điểm.');
   }
 });
 
@@ -84,7 +92,8 @@ router.get('/storage-locations', async (req: Request, res: Response) => {
   try {
     const pool = await sql.connect(config);
     const result = await pool.request().query(`
-      SELECT s.*, u.FullName AS ResponsibleName
+      SELECT s.StorageLocationID, s.StorageName, s.LocationDescription, s.Capacity, s.ResponsibleUserID, s.IsActive, s.CreatedAt,
+             (${STORED_ITEM_COUNT}) AS CurrentQuantity, u.FullName AS ResponsibleName
       FROM StorageLocations s
       LEFT JOIN Users u ON s.ResponsibleUserID = u.UserID
       WHERE s.IsActive = 1
@@ -92,7 +101,7 @@ router.get('/storage-locations', async (req: Request, res: Response) => {
     `);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải kho đồ.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải kho đồ.');
   }
 });
 
@@ -105,7 +114,7 @@ router.delete('/categories/:id', requireStaff, async (req: Request, res: Respons
     await addAuditLog('DELETE_CATEGORY', 'Categories', Number(req.params.id), req.authUser!.userId, 'Xóa danh mục');
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi', error: (error as Error).message });
+    return sendError(res, error, 'Lỗi');
   }
 });
 
@@ -118,7 +127,7 @@ router.delete('/locations/:id', requireStaff, async (req: Request, res: Response
     await addAuditLog('DELETE_LOCATION', 'Locations', Number(req.params.id), req.authUser!.userId, 'Xóa địa điểm');
     res.json({ success: true });
   } catch (error) {
-    res.status(500).json({ message: 'Lỗi', error: (error as Error).message });
+    return sendError(res, error, 'Lỗi');
   }
 });
 
