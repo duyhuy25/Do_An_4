@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { resolveImageUrl } from '../api';
-import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, Handshake, LogIn, MessageSquare, MessageCircle } from 'lucide-react';
-import ChatWidget from './ChatWidget';
+import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, Handshake, LogIn, MessageSquare } from 'lucide-react';
+import { Pagination, useGridColumns, usePagination } from './Pagination';
 import { LostReport, Item, Category, Location, StorageLocation, MatchSuggestion, Claim, User } from '../types';
 import { ReportLostModal } from './ReportLostModal';
 import { ReportFoundModal } from './ReportFoundModal';
 import { ClaimModal } from './ClaimModal';
+
+const CARD_ROWS_PER_PAGE = 2;
+const TABLE_ROWS_PER_PAGE = 3;
 
 interface UserPortalProps {
   lostReports: LostReport[];
@@ -20,6 +23,7 @@ interface UserPortalProps {
   onAddLostReport: (data: any) => void;
   onAddFoundReport: (data: any) => void;
   onSubmitClaim: (data: any) => void;
+  onOpenChat: (userId: number, userName: string) => void;
 }
 
 export const UserPortal: React.FC<UserPortalProps> = ({
@@ -34,7 +38,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   onOpenAuth,
   onAddLostReport,
   onAddFoundReport,
-  onSubmitClaim
+  onSubmitClaim,
+  onOpenChat
 }) => {
   const [activeTab, setActiveTab] = useState<'lost' | 'found' | 'my-claims' | 'matches'>('lost');
   const [search, setSearch] = useState('');
@@ -44,9 +49,6 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   const [showLostModal, setShowLostModal] = useState(false);
   const [showFoundModal, setShowFoundModal] = useState(false);
   const [claimItem, setClaimItem] = useState<Item | null>(null);
-  const [isChatOpen, setIsChatOpen] = useState(false);
-  const [chatRecipientId, setChatRecipientId] = useState<number | null>(null);
-  const [chatRecipientName, setChatRecipientName] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<{ type: 'lost' | 'item'; data: any } | null>(null);
 
   const requireAuthAction = (action: () => void) => {
@@ -90,6 +92,14 @@ export const UserPortal: React.FC<UserPortalProps> = ({
     const matchesLocation = selectedLocation === 'ALL' || i.LocationID === parseInt(selectedLocation);
     return matchesSearch && matchesCategory && matchesLocation;
   });
+
+  // Phân trang: mỗi trang 2 hàng thẻ, hoặc 3 dòng với danh sách dạng bảng
+  const { gridRef, columns, scrollToGrid } = useGridColumns();
+  const filterKey = `${search}|${selectedCategory}|${selectedLocation}`;
+  const lostPages = usePagination(filteredLost, columns * CARD_ROWS_PER_PAGE, filterKey);
+  const itemPages = usePagination(filteredItems, columns * CARD_ROWS_PER_PAGE, filterKey);
+  const matchPages = usePagination(matchSuggestions, TABLE_ROWS_PER_PAGE);
+  const claimPages = usePagination(claims, TABLE_ROWS_PER_PAGE);
 
   return (
     <div className="page-container">
@@ -203,8 +213,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               <p>Thử thay đổi từ khóa tìm kiếm hoặc chọn danh mục khác.</p>
             </div>
           ) : (
-            <div className="cards-grid">
-              {filteredLost.map((report) => (
+            <>
+            <div className="cards-grid" ref={gridRef}>
+              {lostPages.rows.map((report) => (
                 <div key={report.LostReportID} className="item-card">
                   <div className="card-img-wrap">
                     <img
@@ -255,6 +266,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                 </div>
               ))}
             </div>
+            <Pagination {...lostPages.pager} onChange={(p) => { lostPages.pager.onChange(p); scrollToGrid(); }} />
+            </>
           )}
         </>
       )}
@@ -269,8 +282,9 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               <p>Hiện chưa có thông tin món đồ lưu kho khớp với tìm kiếm.</p>
             </div>
           ) : (
-            <div className="cards-grid">
-              {filteredItems.map((item) => (
+            <>
+            <div className="cards-grid" ref={gridRef}>
+              {itemPages.rows.map((item) => (
                 <div key={item.ItemID} className="item-card">
                   <div className="card-img-wrap">
                     <img
@@ -325,9 +339,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                       <button
                         className="btn btn-emerald btn-sm"
                         onClick={() => {
-                          setChatRecipientId(item.FoundByUserID ?? null);
-                          setChatRecipientName(item.FinderName || 'Người nhặt đồ');
-                          setIsChatOpen(true);
+                          onOpenChat(item.FoundByUserID!, item.FinderName || 'Người nhặt đồ');
                         }}
                         title="Nhắn tin với người nhặt đồ"
                       >
@@ -354,6 +366,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                 </div>
               ))}
             </div>
+            <Pagination {...itemPages.pager} onChange={(p) => { itemPages.pager.onChange(p); scrollToGrid(); }} />
+            </>
           )}
         </>
       )}
@@ -361,7 +375,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
       {/* TAB 3: GỢI Ý TRÙNG KHỚP TỰ ĐỘNG */}
       {activeTab === 'matches' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          {matchSuggestions.map((m) => (
+          {matchPages.rows.map((m) => (
             <div
               key={m.MatchID}
               style={{
@@ -401,6 +415,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               <span className="badge-count badge-amber">Độ tương thích cao</span>
             </div>
           ))}
+          <Pagination {...matchPages.pager} />
         </div>
       )}
 
@@ -434,7 +449,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  claims.map((c) => (
+                  claimPages.rows.map((c) => (
                     <tr key={c.ClaimID}>
                       <td><strong>#CLM-{c.ClaimID}</strong></td>
                       <td style={{ fontWeight: 700, color: '#a5b4fc' }}>{c.ItemName}</td>
@@ -451,6 +466,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
               </tbody>
             </table>
           )}
+          {currentUser && <Pagination {...claimPages.pager} />}
         </div>
       )}
 
@@ -488,32 +504,6 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             onSubmitClaim(data);
             setClaimItem(null);
           }}
-        />
-      )}
-
-      {/* Nút Hộp Thư Chat */}
-      {currentUser && !isChatOpen && (
-        <button
-          onClick={() => { setIsChatOpen(true); setChatRecipientId(null); setChatRecipientName(null); }}
-          style={{
-            position: 'fixed', bottom: 20, right: 20, zIndex: 9998,
-            width: 50, height: 50, borderRadius: '50%', background: '#38bdf8', color: '#fff',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.3)', border: 'none', cursor: 'pointer'
-          }}
-          title="Mở hộp thư tin nhắn"
-        >
-          <MessageCircle size={24} />
-        </button>
-      )}
-      
-      {/* Cửa sổ Chat */}
-      {isChatOpen && currentUser && (
-        <ChatWidget 
-          currentUser={currentUser} 
-          recipientId={chatRecipientId} 
-          recipientName={chatRecipientName}
-          onCloseChat={() => setIsChatOpen(false)} 
         />
       )}
 
@@ -577,9 +567,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                               <button 
                                 className="btn btn-emerald btn-sm"
                                 onClick={() => {
-                                  setChatRecipientId(selectedDetail.data.FoundByUserID);
-                                  setChatRecipientName(selectedDetail.data.FinderName || 'Người nhặt đồ');
-                                  setIsChatOpen(true);
+                                  onOpenChat(selectedDetail.data.FoundByUserID, selectedDetail.data.FinderName || 'Người nhặt đồ');
                                   setSelectedDetail(null);
                                 }}
                               >
@@ -617,9 +605,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
                             className="btn btn-emerald btn-sm" 
                             style={{ padding: '4px 8px', fontSize: '0.75rem', float: 'right' }}
                             onClick={() => {
-                              setChatRecipientId(selectedDetail.data.UserID);
-                              setChatRecipientName(selectedDetail.data.UserName);
-                              setIsChatOpen(true);
+                              onOpenChat(selectedDetail.data.UserID, selectedDetail.data.UserName);
                               setSelectedDetail(null);
                             }}
                           >
