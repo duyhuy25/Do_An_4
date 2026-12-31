@@ -25,12 +25,13 @@ interface ClassifiedDetailModalProps {
   post: ClassifiedPost;
   currentUser: User | null;
   onClose: () => void;
+  authorActions?: React.ReactNode; // nút ẩn / hiện lại / xóa của người đăng
   onOpenAuth: () => void;
-  onAssignPost: (postId: number) => Promise<void> | void;
-  onCancelAssignPost: (postId: number) => Promise<void> | void;
-  onUpdateStatus: (postId: number, status: string) => Promise<void> | void;
-  onAddComment: (postId: number, commentText: string) => Promise<void> | void;
-  onDeleteComment: (postId: number, commentId: number) => Promise<void> | void;
+  onAssignPost: (postId: number) => Promise<unknown> | void;
+  onCancelAssignPost: (postId: number) => Promise<unknown> | void;
+  onUpdateStatus: (postId: number, status: string) => Promise<unknown> | void;
+  onAddComment: (postId: number, commentText: string) => Promise<unknown> | void;
+  onDeleteComment: (postId: number, commentId: number) => Promise<unknown> | void;
   onOpenReport: (post: ClassifiedPost) => void;
   onOpenChat: (userId: number, userName: string) => void;
   inline?: boolean;
@@ -40,6 +41,7 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
   post,
   currentUser,
   onClose,
+  authorActions,
   onOpenAuth,
   onAssignPost,
   onCancelAssignPost,
@@ -436,8 +438,8 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
                 </button>
               )}
 
-              {/* Tác giả đánh dấu đã bán / hoàn thành */}
-              {(isAuthor || isAdminOrStaff) && (post.Status === 'APPROVED' || post.Status === 'IN_PROGRESS') && (
+              {/* Đánh dấu đã hoàn thành: cần có người nhận, hoặc là bài bán đồ. Bài chưa ai nhận thì người đăng dùng "Ẩn bài" */}
+              {(isAuthor || isAdminOrStaff) && (post.Status === 'IN_PROGRESS' || (post.Status === 'APPROVED' && (!isAuthor || post.PostType === 'SELL'))) && (
                 <button
                   className="btn btn-primary btn-sm"
                   onClick={handleCompleteTransaction}
@@ -446,6 +448,7 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
                   <CheckCircle size={15} /> Đánh dấu đã hoàn thành
                 </button>
               )}
+              {authorActions}
             </div>
 
             {/* Báo cáo vi phạm */}
