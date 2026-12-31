@@ -1,6 +1,7 @@
 import React from 'react';
 import { Search, ShoppingBag, ShieldCheck, LogIn, LogOut, PackageSearch, Sparkles } from 'lucide-react';
-import { User } from '../types';
+import { NotificationBell } from './NotificationBell';
+import { AppNotification, User } from '../types';
 
 export type PortalType = 'lost' | 'classified' | 'admin';
 
@@ -12,6 +13,8 @@ interface NavbarProps {
   currentUser: User | null;
   onOpenAuth: () => void;
   onLogout: () => void;
+  onOpenNotification: (notification: AppNotification) => void;
+  onNewNotification: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -21,7 +24,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   pendingClassifiedCount = 0,
   currentUser,
   onOpenAuth,
-  onLogout
+  onLogout,
+  onOpenNotification,
+  onNewNotification
 }) => {
   const isAdminOrStaff = currentUser && (
     currentUser.RoleName === 'Admin' ||
@@ -103,6 +108,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
           {currentUser ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <NotificationBell key={currentUser.UserID} onOpen={onOpenNotification} onNew={onNewNotification} />
               <div style={{ textAlign: 'right' }}>
                 <div style={{ fontSize: '0.875rem', fontWeight: 700, color: '#fff' }}>
                   {currentUser.FullName}
