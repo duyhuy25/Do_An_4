@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Upload } from 'lucide-react';
 import { Category, Location } from '../types';
 import { ImagePicker } from './ImagePicker';
+import { nowForInput } from '../dates';
 
 interface ReportLostModalProps {
   categories: Category[];
@@ -19,7 +20,7 @@ export const ReportLostModal: React.FC<ReportLostModalProps> = ({
   const [title, setTitle] = useState('');
   const [categoryId, setCategoryId] = useState(categories[0]?.CategoryID || 1);
   const [locationId, setLocationId] = useState(locations[0]?.LocationID || 1);
-  const [lostDate, setLostDate] = useState(new Date().toISOString().slice(0, 16));
+  const [lostDate, setLostDate] = useState(nowForInput);
   const [rewardAmount, setRewardAmount] = useState('');
   const [description, setDescription] = useState('');
   const [features, setFeatures] = useState('');
