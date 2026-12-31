@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { resolveImageUrl } from '../api';
-import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, Handshake, LogIn, MessageSquare, CheckCircle } from 'lucide-react';
+import { Search, PlusCircle, Sparkles, MapPin, Calendar, Award, AlertCircle, Eye, EyeOff, Trash2, Handshake, LogIn, MessageSquare, CheckCircle } from 'lucide-react';
 import { Pagination, useGridColumns, usePagination } from './Pagination';
 import { LostReport, Item, Category, Location, StorageLocation, MatchSuggestion, Claim, User } from '../types';
 import { ReportLostModal } from './ReportLostModal';
@@ -10,6 +10,9 @@ import { ClaimModal } from './ClaimModal';
 // Tin đã xong (đã tìm thấy / đã trao trả) chỉ còn trong mục "Tin của tôi" của người đăng
 const DONE_LOST_STATUSES = ['FOUND', 'CLOSED'];
 const DONE_ITEM_STATUSES = ['CLAIMED', 'RETURNED', 'EXPIRED', 'DISPOSED'];
+
+// Người nhặt đã ẩn tin: báo nhặt đã đóng nhưng đồ vẫn do họ giữ
+const isHiddenItem = (i: Item) => i.Status === 'FOUND' && i.FoundReportStatus === 'CLOSED';
 
 type MyPost = { finished: boolean } & ({ kind: 'lost'; data: LostReport } | { kind: 'item'; data: Item });
 
@@ -33,6 +36,8 @@ interface UserPortalProps {
   onConfirmReceived: (id: number) => void;
   onCompleteLostReport: (id: number) => void;
   onHandoverItem: (id: number) => void;
+  onSetPostHidden: (kind: 'lost' | 'item', id: number, hidden: boolean) => void;
+  onDeleteOwnPost: (kind: 'lost' | 'item', id: number) => void;
   detailToOpen: LostFoundDetail | null; // tin cần mở ngay khi bấm từ chat
   onDetailOpened: () => void;
   onOpenChat: (userId: number, userName: string) => void;
@@ -57,6 +62,8 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   onConfirmReceived,
   onCompleteLostReport,
   onHandoverItem,
+  onSetPostHidden,
+  onDeleteOwnPost,
   detailToOpen,
   onDetailOpened,
   onOpenChat
@@ -131,7 +138,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   // Danh sách chung chỉ gồm tin đã duyệt và đang mở
   const filteredLost = searchedLost.filter((r) => r.Status === 'APPROVED');
   const filteredItems = searchedItems.filter(
-    (i) => !DONE_ITEM_STATUSES.includes(i.Status) && !['PENDING', 'REJECTED'].includes(i.FoundReportStatus || '')
+    (i) => !isHiddenItem(i) && !DONE_ITEM_STATUSES.includes(i.Status) && !['PENDING', 'REJECTED'].includes(i.FoundReportStatus || '')
   );
 
   // "Tin của tôi": mọi tin do tài khoản đang đăng nhập đăng, kể cả tin chờ duyệt và tin đã xong
@@ -142,7 +149,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           .map((r): MyPost => ({ kind: 'lost', data: r, finished: r.Status === 'REJECTED' || DONE_LOST_STATUSES.includes(r.Status) })),
         ...searchedItems
           .filter((i) => i.FoundByUserID === currentUser.UserID)
-          .map((i): MyPost => ({ kind: 'item', data: i, finished: i.FoundReportStatus === 'REJECTED' || DONE_ITEM_STATUSES.includes(i.Status) }))
+          .map((i): MyPost => ({ kind: 'item', data: i, finished: i.FoundReportStatus === 'REJECTED' || isHiddenItem(i) || DONE_ITEM_STATUSES.includes(i.Status) }))
       ].sort((a, b) => new Date(b.data.CreatedAt).getTime() - new Date(a.data.CreatedAt).getTime())
     : [];
   const myOpenPosts = myPosts.filter((p) => !p.finished);
@@ -157,6 +164,25 @@ export const UserPortal: React.FC<UserPortalProps> = ({
   const myPages = usePagination(shownMyPosts, columns * CARD_ROWS_PER_PAGE, `${filterKey}|${showFinished}`);
   const matchPages = usePagination(matchSuggestions, TABLE_ROWS_PER_PAGE);
   const claimPages = usePagination(claims, TABLE_ROWS_PER_PAGE);
+
+  // Nút ẩn / hiện lại / xóa của người đăng, chỉ có trong mục "Tin của tôi"
+  const renderOwnerActions = (kind: 'lost' | 'item', id: number, canHide: boolean, canRelist: boolean) => (
+    <>
+      {canHide && (
+        <button className="btn btn-secondary btn-sm" onClick={() => onSetPostHidden(kind, id, true)}>
+          <EyeOff size={14} /> Ẩn tin
+        </button>
+      )}
+      {canRelist && (
+        <button className="btn btn-secondary btn-sm" onClick={() => onSetPostHidden(kind, id, false)}>
+          <Eye size={14} /> Hiện lại
+        </button>
+      )}
+      <button className="btn btn-secondary btn-sm" style={{ color: '#f87171' }} onClick={() => onDeleteOwnPost(kind, id)}>
+        <Trash2 size={14} /> Xóa tin
+      </button>
+    </>
+  );
 
   // mine = true khi thẻ nằm trong mục "Tin của tôi": hiện trạng thái và nút hoàn tất
   const renderLostCard = (report: LostReport, mine = false) => (
@@ -173,7 +199,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
         />
         {mine && (
           <span className={`card-badge badge-status-${report.Status.toLowerCase()}`}>
-            {report.Status === 'APPROVED' ? 'Đã duyệt' : report.Status === 'PENDING' ? 'Chờ duyệt' : report.Status === 'REJECTED' ? 'Bị từ chối' : report.Status === 'FOUND' ? '✅ Đã tìm thấy' : report.Status === 'CLOSED' ? 'Đã đóng' : report.Status}
+            {report.Status === 'APPROVED' ? 'Đã duyệt' : report.Status === 'PENDING' ? 'Chờ duyệt' : report.Status === 'REJECTED' ? 'Bị từ chối' : report.Status === 'FOUND' ? '✅ Đã tìm thấy' : report.Status === 'CLOSED' ? 'Đã ẩn' : report.Status}
           </span>
         )}
       </div>
@@ -211,6 +237,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             <CheckCircle size={14} /> Đã nhận lại đồ
           </button>
         )}
+        {mine && renderOwnerActions('lost', report.LostReportID, ['PENDING', 'APPROVED'].includes(report.Status), report.Status === 'CLOSED')}
       </div>
     </div>
   );
@@ -228,7 +255,7 @@ export const UserPortal: React.FC<UserPortalProps> = ({
           }}
         />
         <span className={`card-badge badge-status-${item.Status.toLowerCase()}`}>
-          {item.AwaitingHandover ? '🤝 Chờ chủ xác nhận' : item.Status === 'STORED' ? '🏢 Đang lưu kho' : item.Status === 'FOUND' ? '👤 Người nhặt giữ' : item.Status === 'RETURNED' || item.Status === 'CLAIMED' ? '✅ Đã trao trả' : item.Status === 'RECEIVED' ? '📥 Kho đã nhận' : item.Status === 'VERIFYING' ? '🔎 Đang xác minh' : 'Đã đóng'}
+          {isHiddenItem(item) ? 'Đã ẩn' : item.AwaitingHandover ? '🤝 Chờ chủ xác nhận' : item.Status === 'STORED' ? '🏢 Đang lưu kho' : item.Status === 'FOUND' ? '👤 Người nhặt giữ' : item.Status === 'RETURNED' || item.Status === 'CLAIMED' ? '✅ Đã trao trả' : item.Status === 'RECEIVED' ? '📥 Kho đã nhận' : item.Status === 'VERIFYING' ? '🔎 Đang xác minh' : 'Đã đóng'}
         </span>
       </div>
 
@@ -282,11 +309,13 @@ export const UserPortal: React.FC<UserPortalProps> = ({
             <CheckCircle size={14} /> Đã trả đồ
           </button>
         )}
+        {mine && !item.AwaitingHandover && (item.Status === 'FOUND' || item.FoundReportStatus === 'REJECTED') &&
+          renderOwnerActions('item', item.ItemID, ['PENDING', 'APPROVED'].includes(item.FoundReportStatus || ''), isHiddenItem(item))}
         {DONE_ITEM_STATUSES.includes(item.Status) ? (
           <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 700 }}>{item.Status === 'RETURNED' || item.Status === 'CLAIMED' ? 'Đã trao trả' : 'Đã đóng'}</span>
         ) : currentUser && item.FoundByUserID === currentUser.UserID ? (
           <span style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 700 }}>
-            {item.FoundReportStatus === 'PENDING' ? 'Tin của bạn đang chờ duyệt' : item.FoundReportStatus === 'REJECTED' ? 'Tin của bạn bị từ chối' : item.AwaitingHandover ? 'Chờ chủ đồ xác nhận đã nhận' : 'Bạn là người nhặt'}
+            {item.FoundReportStatus === 'PENDING' ? 'Tin của bạn đang chờ duyệt' : item.FoundReportStatus === 'REJECTED' ? 'Tin của bạn bị từ chối' : isHiddenItem(item) ? 'Bạn đã ẩn tin này' : item.AwaitingHandover ? 'Chờ chủ đồ xác nhận đã nhận' : 'Bạn là người nhặt'}
           </span>
         ) : claims.some((c) => c.ItemID === item.ItemID && c.UserID === currentUser?.UserID && c.AwaitingHandover) ? (
           <button className="btn btn-primary btn-sm" onClick={() => setActiveTab('my-claims')}>
