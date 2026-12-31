@@ -1,10 +1,11 @@
-import { Router, Request, Response } from 'express';
+import { Request, Response } from 'express';
 import { sql, config, addAuditLog } from '../config/db';
 import { User } from '../types';
 import { createAccessToken } from '../middleware/optionalAuth';
 import { hashPassword, verifyPassword } from '../utils/password';
+import { HttpError, createRouter, readText, sendError } from '../utils/http';
 
-const router = Router();
+const router = createRouter();
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MIN_PASSWORD_LENGTH = 6;
@@ -17,46 +18,46 @@ const USER_SELECT = `
 
 // POST /auth/register: đăng ký tài khoản sinh viên mới
 router.post('/auth/register', async (req: Request, res: Response) => {
-  const { FullName, Email, Password, StudentCode, Phone, ClassName } = req.body;
-
-  if (!FullName?.trim() || !Email?.trim() || !Password) {
-    return res.status(400).json({ message: 'Vui lòng nhập đầy đủ Họ tên, Email và Mật khẩu.' });
+  const FullName = readText(req.body.FullName, 'Họ tên', 100, true);
+  const Email = readText(req.body.Email, 'Email', 100, true);
+  const StudentCode = readText(req.body.StudentCode, 'Mã sinh viên', 20);
+  const Phone = readText(req.body.Phone, 'Số điện thoại', 15);
+  const ClassName = readText(req.body.ClassName, 'Lớp', 100);
+  const { Password } = req.body;
+  if (typeof Password !== 'string' || Password.length < MIN_PASSWORD_LENGTH) {
+    throw new HttpError(400, `Mật khẩu phải có ít nhất ${MIN_PASSWORD_LENGTH} ký tự.`);
   }
-  if (!EMAIL_PATTERN.test(Email.trim())) {
-    return res.status(400).json({ message: 'Email không hợp lệ.' });
-  }
-  if (String(Password).length < MIN_PASSWORD_LENGTH) {
-    return res.status(400).json({ message: `Mật khẩu phải có ít nhất ${MIN_PASSWORD_LENGTH} ký tự.` });
-  }
+  if (!EMAIL_PATTERN.test(Email)) throw new HttpError(400, 'Email không hợp lệ.');
+  if (Phone && !/^\+?[0-9 .-]{8,15}$/.test(Phone)) throw new HttpError(400, 'Số điện thoại không hợp lệ.');
 
   try {
     const pool = await sql.connect(config);
 
     const existing = await pool.request()
-      .input('Email', sql.VarChar(100), Email.trim())
+      .input('Email', sql.VarChar(100), Email)
       .query('SELECT TOP 1 UserID FROM Users WHERE LOWER(Email) = LOWER(@Email)');
     if (existing.recordset.length > 0) {
       return res.status(400).json({ message: 'Email này đã được đăng ký trên hệ thống.' });
     }
 
-    if (StudentCode?.trim()) {
+    if (StudentCode) {
       const codeTaken = await pool.request()
-        .input('StudentCode', sql.VarChar(20), StudentCode.trim())
+        .input('StudentCode', sql.VarChar(20), StudentCode)
         .query('SELECT TOP 1 UserID FROM Users WHERE StudentCode = @StudentCode');
       if (codeTaken.recordset.length > 0) {
         return res.status(400).json({ message: 'Mã sinh viên này đã được đăng ký.' });
       }
     }
 
-    const generatedStudentCode = StudentCode?.trim() || `SV${Date.now().toString().slice(-6)}`;
+    const generatedStudentCode = StudentCode || `SV${Date.now().toString().slice(-6)}`;
 
     const insertResult = await pool.request()
       .input('RoleID', sql.Int, 1)
       .input('StudentCode', sql.VarChar(20), generatedStudentCode)
-      .input('FullName', sql.NVarChar(100), FullName.trim())
-      .input('Email', sql.VarChar(100), Email.trim())
-      .input('Phone', sql.VarChar(15), Phone || '')
-      .input('PasswordHash', sql.VarChar(255), hashPassword(String(Password)))
+      .input('FullName', sql.NVarChar(100), FullName)
+      .input('Email', sql.VarChar(100), Email)
+      .input('Phone', sql.VarChar(15), Phone)
+      .input('PasswordHash', sql.VarChar(255), hashPassword(Password))
       .input('ClassName', sql.NVarChar(100), ClassName || 'Chưa cập nhật')
       .query(`INSERT INTO Users (RoleID, StudentCode, FullName, Email, Phone, PasswordHash, ClassName, CreatedAt)
               OUTPUT INSERTED.UserID
@@ -72,7 +73,7 @@ router.post('/auth/register', async (req: Request, res: Response) => {
 
     return res.status(201).json({ ...newUser, AccessToken: createAccessToken(newUser) });
   } catch (error) {
-    return res.status(500).json({ message: 'Đăng ký thất bại.', error: (error as Error).message });
+    return sendError(res, error, 'Đăng ký thất bại.');
   }
 });
 
@@ -80,7 +81,7 @@ router.post('/auth/register', async (req: Request, res: Response) => {
 router.post('/auth/login', async (req: Request, res: Response) => {
   const { Email, Password } = req.body;
 
-  if (!Email || !Password) {
+  if (typeof Email !== 'string' || typeof Password !== 'string' || !Email || !Password) {
     return res.status(400).json({ message: 'Vui lòng nhập Email và Mật khẩu.' });
   }
 
@@ -115,7 +116,7 @@ router.post('/auth/login', async (req: Request, res: Response) => {
     await addAuditLog('LOGIN_USER', 'Users', user.UserID, user.UserID, `Người dùng đăng nhập: ${user.FullName} (${user.RoleName})`);
     return res.json({ ...user, AccessToken: createAccessToken(user) });
   } catch (error) {
-    return res.status(500).json({ message: 'Đăng nhập thất bại.', error: (error as Error).message });
+    return sendError(res, error, 'Đăng nhập thất bại.');
   }
 });
 
