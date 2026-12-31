@@ -57,7 +57,8 @@ interface AdminDashboardProps {
   onApproveLostReport: (id: number, status: 'APPROVED' | 'REJECTED') => void;
   onApproveFoundReport?: (id: number, status: 'APPROVED' | 'REJECTED') => void;
   onStoreItem?: (itemId: number, storageLocationId: number) => void;
-  onUpdateItemStatus: (id: number, status: string) => void;
+  onMoveItem: (id: number, storageLocationId: number) => void;
+  onConfirmReceived: (id: number) => void;
   onReviewClaim: (id: number, status: 'APPROVED' | 'REJECTED', rejectionReason?: string, returnNotes?: string) => void;
   onAddCategory: (data: any) => void;
   onAddLocation: (data: any) => void;
@@ -85,8 +86,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onApproveLostReport,
   onApproveFoundReport,
   onStoreItem,
-  onUpdateItemStatus,
+  onMoveItem,
   onReviewClaim,
+  onConfirmReceived,
   onAddCategory,
   onAddLocation,
   onApproveClassifiedPost,
@@ -115,8 +117,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const pendingLostCount = lostReports.filter((r) => r.Status === 'PENDING').length;
   const pendingFoundCount = foundReports.filter((f) => f.FoundReportStatus === 'PENDING').length;
   const pendingClassifiedCount = classifiedPosts.filter((p) => p.Status === 'PENDING').length;
-  const pendingClaimsCount = claims.filter((c) => c.Status === 'PENDING').length;
-  const pendingReportsCount = userReports.filter((r) => r.Status === 'PENDING').length;
+  const pendingClaimsCount = claims.filter((c) => ['PENDING', 'VERIFYING'].includes(c.Status)).length;
+  const pendingReportsCount = userReports.filter((r) => ['PENDING', 'PROCESSING'].includes(r.Status)).length;
 
   const filteredClassified = classifiedPosts.filter((p) => {
     if (classifiedFilterStatus === 'ALL') return true;
@@ -126,7 +128,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const filteredItems = items.filter((i) => {
     if (itemsFilter === 'STORED') return i.Status === 'STORED';
     if (itemsFilter === 'RETURNED') return i.Status === 'RETURNED';
-    return i.Status === 'STORED' || i.Status === 'RETURNED';
+    return ['RECEIVED', 'STORED', 'VERIFYING', 'RETURNED'].includes(i.Status);
   });
 
   // Phân trang cho từng bảng
@@ -198,7 +200,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <Handshake size={18} /> Duyệt Tin Báo Nhặt {(stats.pendingFound || pendingFoundCount) > 0 && <span className="admin-nav-badge">{stats.pendingFound || pendingFoundCount}</span>}
           </button>
           <button className={`admin-nav-item ${activeTab === 'classified' ? 'active' : ''}`} onClick={() => setActiveTab('classified')}>
-            <ShoppingBag size={18} /> Duyệt Tin Rao Vặt
+            <ShoppingBag size={18} /> Duyệt Tin Rao Vặt {(stats.pendingClassified ?? 0) > 0 && <span className="admin-nav-badge">{stats.pendingClassified}</span>}
           </button>
           <button className={`admin-nav-item ${activeTab === 'items' ? 'active' : ''}`} onClick={() => setActiveTab('items')}>
             <Package size={18} /> Quản Lý Kho Đồ
@@ -207,7 +209,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             <UserCheck size={18} /> Yêu Cầu Nhận Lại Đồ {stats.pendingClaims > 0 && <span className="admin-nav-badge">{stats.pendingClaims}</span>}
           </button>
           <button className={`admin-nav-item ${activeTab === 'user-reports' ? 'active' : ''}`} onClick={() => setActiveTab('user-reports')}>
-            <AlertTriangle size={18} /> Báo Cáo Vi Phạm {(stats.pendingClassified ?? 0) > 0 && <span className="admin-nav-badge">{stats.pendingClassified}</span>}
+            <AlertTriangle size={18} /> Báo Cáo Vi Phạm {pendingReportsCount > 0 && <span className="admin-nav-badge">{pendingReportsCount}</span>}
           </button>
           <button className={`admin-nav-item ${activeTab === 'config' ? 'active' : ''}`} onClick={() => setActiveTab('config')}>
             <Layers size={18} /> Danh Mục & Địa Điểm
@@ -405,7 +407,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <td>{new Date(fr.FoundDate).toLocaleDateString('vi-VN')}</td>
                       <td>
                         <span className={`table-badge badge-status-${fr.FoundReportStatus ? fr.FoundReportStatus.toLowerCase() : 'pending'}`}>
-                          {fr.FoundReportStatus === 'APPROVED' ? 'Đã duyệt' : fr.FoundReportStatus === 'REJECTED' ? 'Đã từ chối' : fr.FoundReportStatus === 'RECEIVED' ? 'Đã nộp kho' : 'Chờ duyệt'}
+                          {fr.FoundReportStatus === 'APPROVED' ? 'Đã duyệt' : fr.FoundReportStatus === 'REJECTED' ? 'Đã từ chối' : fr.FoundReportStatus === 'RECEIVED' ? 'Đã nộp kho' : fr.FoundReportStatus === 'CLOSED' ? 'Đã kết thúc' : 'Chờ duyệt'}
                         </span>
                       </td>
                       <td>
@@ -428,7 +430,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               </button>
                             </div>
                           )}
-                          {fr.ItemStatus === 'FOUND' && (
+                          {['FOUND', 'RECEIVED'].includes(fr.ItemStatus) && ['PENDING', 'APPROVED'].includes(fr.FoundReportStatus) && (
                             <div style={{ display: 'flex', gap: '0.3rem', alignItems: 'center' }}>
                               <select
                                 style={{ background: '#1e293b', color: '#f8fafc', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '6px', fontSize: '0.75rem', padding: '3px 6px' }}
@@ -673,17 +675,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <td>{new Date(i.FoundDate).toLocaleDateString('vi-VN')}</td>
                       <td>
                         <span className={`table-badge badge-status-${i.Status.toLowerCase()}`}>
-                          {i.Status === 'STORED' ? 'Trong kho' : i.Status === 'RETURNED' ? 'Đã xuất kho trao trả' : i.Status}
+                          {i.Status === 'STORED' ? 'Trong kho' : i.Status === 'RETURNED' ? 'Đã xuất kho trao trả' : i.Status === 'RECEIVED' ? 'Kho đã nhận' : i.Status === 'VERIFYING' ? 'Đang xác minh' : i.Status}
                         </span>
                       </td>
                       <td>
-                        {i.Status === 'STORED' ? (
+                        {['RECEIVED', 'STORED', 'VERIFYING'].includes(i.Status) ? (
                           <select
                             style={{ background: '#1e293b', color: '#f8fafc', border: '1px solid rgba(255,255,255,0.1)', borderRadius: '6px', fontSize: '0.8rem', padding: '4px 8px' }}
                             value={i.StorageLocationID || ''}
                             onChange={(e) => {
                               if (e.target.value) {
-                                onUpdateItemStatus(i.ItemID, 'STORED');
+                                onMoveItem(i.ItemID, Number(e.target.value));
                               }
                             }}
                           >
@@ -746,7 +748,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <div style={{ fontWeight: 700, color: '#a5b4fc' }}>{c.ItemName}</div>
                         {c.TrackingCode && <div style={{ fontSize: '0.75rem', color: '#38bdf8' }}>Mã: {c.TrackingCode}</div>}
                         <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
-                          🏢 {c.StorageName || 'Kho bảo vệ'}
+                          {c.ItemStatus === 'FOUND' ? `👤 Người nhặt giữ: ${c.FinderName || 'Chưa rõ'}` : `🏢 ${c.StorageName || 'Kho bảo vệ'}`}
                         </div>
                       </td>
                       <td>
@@ -767,7 +769,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <td>{new Date(c.SubmittedAt).toLocaleString('vi-VN')}</td>
                       <td>
                         <span className={`table-badge badge-status-${c.Status.toLowerCase()}`}>
-                          {c.Status === 'PENDING' ? 'Chờ duyệt' : c.Status === 'APPROVED' ? 'Đã trao trả' : c.Status === 'REJECTED' ? 'Đã từ chối' : c.Status}
+                          {c.Status === 'PENDING' ? 'Chờ duyệt' : c.Status === 'VERIFYING' ? 'Đang xác minh' : c.Status === 'CANCELLED' ? 'Đã hủy' : c.AwaitingHandover ? 'Chờ chủ xác nhận' : c.Status === 'APPROVED' ? 'Đã trao trả' : c.Status === 'REJECTED' ? 'Đã từ chối' : c.Status}
                         </span>
                         {c.ReturnDate && (
                           <div style={{ fontSize: '0.75rem', color: '#10b981', marginTop: '0.25rem' }}>
@@ -776,14 +778,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         )}
                       </td>
                       <td>
-                        {c.Status === 'PENDING' ? (
+                        {['PENDING', 'VERIFYING'].includes(c.Status) ? (
                           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
                             <button
                               className="btn btn-emerald btn-sm"
                               onClick={() => setHandoverClaim(c)}
-                              title="Duyệt hồ sơ và hoàn tất trao trả cho sinh viên"
+                              title={c.ItemStatus === 'FOUND' ? 'Xác minh đúng chủ, chờ chủ đồ xác nhận đã nhận' : 'Duyệt hồ sơ và hoàn tất trao trả cho sinh viên'}
                             >
-                              <CheckCircle size={14} /> Duyệt & Bàn Giao
+                              <CheckCircle size={14} /> {c.ItemStatus === 'FOUND' ? 'Duyệt Chủ Đồ' : 'Duyệt & Bàn Giao'}
                             </button>
                             <button
                               className="btn btn-rose btn-sm"
@@ -797,9 +799,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <XCircle size={14} /> Từ Chối
                             </button>
                           </div>
+                        ) : c.AwaitingHandover ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+                            <button className="btn btn-emerald btn-sm" onClick={() => onConfirmReceived(c.ClaimID)} title="Dùng khi chủ đồ đã nhận nhưng quên xác nhận">
+                              <CheckCircle size={14} /> Xác Nhận Thay
+                            </button>
+                            <button
+                              className="btn btn-rose btn-sm"
+                              onClick={() => {
+                                const reason = prompt('Nhập lý do hủy duyệt (ví dụ: hai bên không gặp được, sai chủ):');
+                                if (reason !== null) onReviewClaim(c.ClaimID, 'REJECTED', reason);
+                              }}
+                            >
+                              <XCircle size={14} /> Hủy Duyệt
+                            </button>
+                          </div>
                         ) : (
                           <div>
-                            <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 700 }}>✓ Hoàn tất bàn giao</span>
+                            {c.Status === 'APPROVED'
+                              ? <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 700 }}>✓ Hoàn tất bàn giao</span>
+                              : <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>{c.RejectionReason || 'Đã kết thúc'}</span>}
                             {c.ReturnNotes && (
                               <div style={{ fontSize: '0.7rem', color: '#94a3b8', marginTop: '2px' }}>
                                 {c.ReturnNotes}
@@ -852,13 +871,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <td>{new Date(report.CreatedAt).toLocaleString('vi-VN')}</td>
                     <td>
                       <span className={`table-badge badge-status-${report.Status.toLowerCase()}`}>
-                        {report.Status === 'PENDING' ? 'Chờ xử lý' :
+                        {report.Status === 'PENDING' ? 'Chờ xử lý' : report.Status === 'PROCESSING' ? 'Đang xử lý' :
                          report.Status === 'RESOLVED' ? 'Đã giải quyết' :
                          report.Status === 'REJECTED' ? 'Đã bác bỏ' : report.Status}
                       </span>
                     </td>
                     <td>
-                      {report.Status === 'PENDING' ? (
+                      {['PENDING', 'PROCESSING'].includes(report.Status) ? (
                         <div style={{ display: 'flex', gap: '0.4rem' }}>
                           <button
                             className="btn btn-emerald btn-sm"
@@ -1084,7 +1103,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <div className="modal-overlay">
           <div className="modal-card" style={{ maxWidth: '520px' }}>
             <div className="modal-header">
-              <h2>🤝 Biên Bản Bàn Giao & Trao Trả Tài Sản</h2>
+              <h2>{handoverClaim.ItemStatus === 'FOUND' ? '🤝 Xác Minh Chủ Đồ' : '🤝 Biên Bản Bàn Giao & Trao Trả Tài Sản'}</h2>
               <button className="modal-close-btn" onClick={() => setHandoverClaim(null)}>
                 <XCircle size={20} />
               </button>
@@ -1096,6 +1115,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <div>Số điện thoại: <strong>{handoverClaim.UserPhone || '-'}</strong></div>
               </div>
 
+              {handoverClaim.ItemStatus === 'FOUND' ? (
+                <p style={{ fontSize: '0.9rem', color: '#cbd5e1' }}>
+                  Đồ đang do <strong>{handoverClaim.FinderName || 'người nhặt'}</strong> giữ. Sau khi duyệt, hai bên tự hẹn gặp. Hệ thống chỉ ghi "Đã trao trả" khi chủ đồ bấm <strong>Đã nhận được đồ</strong>.
+                </p>
+              ) : (<>
               <div className="form-group full-width">
                 <label style={{ display: 'block', marginBottom: '0.35rem', fontWeight: 600 }}>Ghi chú đối chiếu & Bàn giao thực tế *</label>
                 <textarea
@@ -1109,6 +1133,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <p style={{ fontSize: '0.8rem', color: '#94a3b8', marginTop: '0.5rem' }}>
                 * Khi bấm xác nhận, hệ thống sẽ tự động cập nhật trạng thái món đồ thành <strong>RETURNED</strong> (Đã trao trả) và ghi nhận vào sổ theo dõi bàn giao (Bảng Returns).
               </p>
+              </>)}
             </div>
             <div className="modal-footer">
               <button className="btn btn-secondary" onClick={() => setHandoverClaim(null)}>
@@ -1121,7 +1146,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   setHandoverClaim(null);
                 }}
               >
-                <CheckCircle size={16} /> Xác Nhận Bàn Giao Trao Trả
+                <CheckCircle size={16} /> {handoverClaim.ItemStatus === 'FOUND' ? 'Duyệt Chủ Đồ' : 'Xác Nhận Bàn Giao Trao Trả'}
               </button>
             </div>
           </div>
