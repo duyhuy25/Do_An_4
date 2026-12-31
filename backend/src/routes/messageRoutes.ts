@@ -1,8 +1,9 @@
-import express, { Request, Response } from 'express';
+import { Request, Response } from 'express';
 import { sql, config } from '../config/db';
 import { requireAuth } from '../middleware/optionalAuth';
+import { createRouter, readText, sendError } from '../utils/http';
 
-const router = express.Router();
+const router = createRouter();
 
 const MAX_MESSAGE_LENGTH = 2000;
 
@@ -24,7 +25,7 @@ router.get('/messages', requireAuth, async (req: Request, res: Response) => {
       `);
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Lỗi khi tải tin nhắn.', error: (error as Error).message });
+    return sendError(res, error, 'Lỗi khi tải tin nhắn.');
   }
 });
 
@@ -64,7 +65,7 @@ router.post('/messages', requireAuth, async (req: Request, res: Response) => {
       `);
     return res.status(201).json(result.recordset[0]);
   } catch (error) {
-    return res.status(500).json({ message: 'Lỗi khi gửi tin nhắn.', error: (error as Error).message });
+    return sendError(res, error, 'Lỗi khi gửi tin nhắn.');
   }
 });
 
@@ -87,7 +88,7 @@ router.put('/messages/read', requireAuth, async (req: Request, res: Response) =>
       `);
     return res.json({ success: true });
   } catch (error) {
-    return res.status(500).json({ message: 'Lỗi khi cập nhật trạng thái tin nhắn.', error: (error as Error).message });
+    return sendError(res, error, 'Lỗi khi cập nhật trạng thái tin nhắn.');
   }
 });
 
