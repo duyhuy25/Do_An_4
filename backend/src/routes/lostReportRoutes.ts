@@ -1,10 +1,12 @@
-import { Router, Request, Response } from 'express';
+import { Request, Response } from 'express';
 import { sql, config, addAuditLog, withTransaction } from '../config/db';
 import { uploadImages, removeUploadedFiles } from '../middleware/uploadImages';
 import { optionalAuth, requireAuth, requireStaff, isStaffRole } from '../middleware/optionalAuth';
 import { generateMatchSuggestions } from '../services/matching';
+import { notifyUser } from '../services/notifications';
+import { HttpError, assertActive, createRouter, readMoney, readPastDate, readRequiredId, readId, readText, sendError } from '../utils/http';
 
-const router = Router();
+const router = createRouter();
 
 const LOST_SELECT = `
   SELECT lr.LostReportID, lr.UserID, u.FullName AS UserName, u.Phone AS UserPhone,
@@ -19,7 +21,13 @@ const LOST_SELECT = `
   OUTER APPLY (SELECT TOP 1 ImageURL FROM ItemImages WHERE LostReportID = lr.LostReportID ORDER BY IsPrimary DESC, ImageID) image
 `;
 
-const LOST_STATUSES = ['APPROVED', 'REJECTED', 'FOUND', 'CLOSED'];
+// Nhân viên chỉ được chuyển trạng thái theo các bước này.
+const LOST_TRANSITIONS: Record<string, string[]> = {
+  APPROVED: ['PENDING'],
+  REJECTED: ['PENDING'],
+  FOUND: ['APPROVED'],
+  CLOSED: ['APPROVED']
+};
 
 async function loadLostReport(id: number) {
   const pool = await sql.connect(config);
@@ -61,39 +69,40 @@ router.get('/lost-reports', optionalAuth, async (req: Request, res: Response) =>
 
     query += ' ORDER BY lr.CreatedAt DESC';
     const result = await request.query(query);
+    // Khách chưa đăng nhập không thấy số điện thoại của người đăng.
+    if (!req.authUser) {
+      for (const report of result.recordset) report.UserPhone = null;
+    }
     return res.json(result.recordset);
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể tải báo mất đồ.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tải báo mất đồ.');
   }
 });
 
 // POST /lost-reports: tạo báo mất mới (kèm upload ảnh)
 router.post('/lost-reports', requireAuth, uploadImages.array('images', 10), async (req: Request, res: Response) => {
-  const { CategoryID, LocationID, Title, Description, LostDate, DistinguishingFeatures, RewardAmount } = req.body;
   const files = req.files as Express.Multer.File[] | undefined;
   const userId = req.authUser!.userId;
-
-  const reward = RewardAmount === undefined || RewardAmount === '' ? 0 : Number(RewardAmount);
-  let validationError = '';
-  if (!CategoryID || !Title?.trim()) validationError = 'Thiếu thông tin bắt buộc.';
-  else if (Number.isNaN(reward) || reward < 0) validationError = 'Tiền hậu tạ không hợp lệ.';
-  else if (LostDate && new Date(LostDate).getTime() > Date.now() + 60 * 1000) validationError = 'Ngày mất không thể ở tương lai.';
-
-  if (validationError) {
-    removeUploadedFiles(files);
-    return res.status(400).json({ message: validationError });
-  }
+  const categoryId = readRequiredId(req.body.CategoryID, 'Danh mục');
+  const locationId = readId(req.body.LocationID, 'Địa điểm');
+  const title = readText(req.body.Title, 'Tiêu đề', 200, true);
+  const description = readText(req.body.Description, 'Mô tả', 5000);
+  const features = readText(req.body.DistinguishingFeatures, 'Đặc điểm nhận dạng', 2000);
+  const lostDate = readPastDate(req.body.LostDate, 'Ngày mất');
+  const reward = readMoney(req.body.RewardAmount, 'Tiền hậu tạ') ?? 0;
 
   try {
     const lostReportId = await withTransaction(async (newRequest) => {
+      await assertActive(newRequest, 'Categories', categoryId);
+      await assertActive(newRequest, 'Locations', locationId);
       const insert = await newRequest()
         .input('UserID', sql.Int, userId)
-        .input('CategoryID', sql.Int, Number(CategoryID))
-        .input('LocationID', sql.Int, LocationID ? Number(LocationID) : null)
-        .input('Title', sql.NVarChar(200), Title.trim())
-        .input('Description', sql.NVarChar(sql.MAX), Description || '')
-        .input('LostDate', sql.DateTime2, LostDate ? new Date(LostDate) : new Date())
-        .input('DistinguishingFeatures', sql.NVarChar(sql.MAX), DistinguishingFeatures || '')
+        .input('CategoryID', sql.Int, categoryId)
+        .input('LocationID', sql.Int, locationId)
+        .input('Title', sql.NVarChar(200), title)
+        .input('Description', sql.NVarChar(sql.MAX), description)
+        .input('LostDate', sql.DateTime2, lostDate)
+        .input('DistinguishingFeatures', sql.NVarChar(sql.MAX), features)
         .input('RewardAmount', sql.Decimal(12, 2), reward)
         .query(`INSERT INTO LostReports (UserID, CategoryID, LocationID, Title, Description, LostDate, DistinguishingFeatures, RewardAmount, Status, ApprovedBy, ApprovedAt, CreatedAt)
                 OUTPUT INSERTED.LostReportID
@@ -110,11 +119,11 @@ router.post('/lost-reports', requireAuth, uploadImages.array('images', 10), asyn
       return newId;
     });
 
-    await addAuditLog('CREATE_LOST_REPORT', 'LostReports', lostReportId, userId, `Báo mất đồ: ${Title}`);
+    await addAuditLog('CREATE_LOST_REPORT', 'LostReports', lostReportId, userId, `Báo mất đồ: ${title}`);
     return res.status(201).json(await loadLostReport(lostReportId));
   } catch (error) {
     removeUploadedFiles(files);
-    return res.status(500).json({ message: 'Không thể tạo báo mất đồ.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể tạo báo mất đồ.');
   }
 });
 
@@ -148,7 +157,7 @@ router.put('/lost-reports/:id/complete', requireAuth, async (req: Request, res: 
     await addAuditLog('COMPLETE_LOST_REPORT', 'LostReports', id, userId, `Người đăng xác nhận đã nhận lại đồ, ẩn tin báo mất #${id}`);
     return res.json(await loadLostReport(id));
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể hoàn tất tin báo mất.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể hoàn tất tin báo mất.');
   }
 });
 
@@ -158,35 +167,54 @@ router.put('/lost-reports/:id/status', requireStaff, async (req: Request, res: R
   const { Status } = req.body;
   const staffId = req.authUser!.userId;
 
-  if (!LOST_STATUSES.includes(Status)) {
+  const allowedFrom = LOST_TRANSITIONS[Status];
+  if (!allowedFrom) {
     return res.status(400).json({ message: `Trạng thái '${Status}' không hợp lệ.` });
   }
 
   try {
-    const pool = await sql.connect(config);
-    const reportCheck = await pool.request().input('LostReportID', sql.Int, id).query('SELECT Status FROM LostReports WHERE LostReportID = @LostReportID');
-    const current = reportCheck.recordset[0];
-    if (!current) {
-      return res.status(404).json({ message: 'Không tìm thấy báo mất đồ.' });
-    }
-    if (['APPROVED', 'REJECTED'].includes(Status) && current.Status !== 'PENDING') {
-      return res.status(409).json({ message: 'Bài báo mất này đã được duyệt hoặc từ chối trước đó.' });
-    }
+    const report = await withTransaction(async (newRequest) => {
+      const current = (await newRequest().input('LostReportID', sql.Int, id).query(`
+        SELECT UserID, Title, Status FROM LostReports WITH (UPDLOCK) WHERE LostReportID = @LostReportID
+      `)).recordset[0];
+      if (!current) throw new HttpError(404, 'Không tìm thấy báo mất đồ.');
+      if (!allowedFrom.includes(current.Status)) {
+        throw new HttpError(409, allowedFrom.includes('PENDING')
+          ? 'Bài báo mất này đã được duyệt hoặc từ chối trước đó.'
+          : 'Chỉ bài báo mất đang hiển thị mới có thể kết thúc.');
+      }
 
-    const isReview = ['APPROVED', 'REJECTED'].includes(Status);
-    await pool.request()
-      .input('Status', sql.VarChar(30), Status)
-      .input('ApprovedBy', sql.Int, isReview ? staffId : null)
-      .input('LostReportID', sql.Int, id)
-      .query(`
-        UPDATE LostReports
-        SET Status = @Status,
-            ApprovedBy = ISNULL(@ApprovedBy, ApprovedBy),
-            ApprovedAt = CASE WHEN @ApprovedBy IS NOT NULL THEN GETDATE() ELSE ApprovedAt END,
-            UpdatedAt = GETDATE()
-        WHERE LostReportID = @LostReportID
-      `);
+      await newRequest()
+        .input('Status', sql.VarChar(30), Status)
+        .input('ApprovedBy', sql.Int, allowedFrom.includes('PENDING') ? staffId : null)
+        .input('LostReportID', sql.Int, id)
+        .query(`
+          UPDATE LostReports
+          SET Status = @Status,
+              ApprovedBy = ISNULL(@ApprovedBy, ApprovedBy),
+              ApprovedAt = CASE WHEN @ApprovedBy IS NOT NULL THEN GETDATE() ELSE ApprovedAt END,
+              UpdatedAt = GETDATE()
+          WHERE LostReportID = @LostReportID;
 
+          IF @Status IN ('FOUND', 'CLOSED')
+            UPDATE MatchSuggestions SET Status = 'REJECTED' WHERE LostReportID = @LostReportID AND Status = 'PENDING';
+        `);
+      return current;
+    });
+
+    const outcome = {
+      APPROVED: ['Bài báo mất đã được duyệt', 'đã được duyệt và đang hiển thị công khai.'],
+      REJECTED: ['Bài báo mất bị từ chối', 'không được duyệt. Bạn có thể đăng lại với thông tin đầy đủ hơn.'],
+      FOUND: ['Bài báo mất đã hoàn tất', 'đã được nhân viên đánh dấu là tìm thấy đồ.'],
+      CLOSED: ['Bài báo mất đã đóng', 'đã được nhân viên đóng lại.']
+    }[Status as 'APPROVED' | 'REJECTED' | 'FOUND' | 'CLOSED'];
+    await notifyUser({
+      userId: report.UserID,
+      title: outcome[0],
+      message: `Bài "${report.Title}" ${outcome[1]}`,
+      type: `LOST_REPORT_${Status}`,
+      relatedId: id
+    });
     if (Status === 'APPROVED') {
       await generateMatchSuggestions({ lostReportId: id });
     }
@@ -194,7 +222,7 @@ router.put('/lost-reports/:id/status', requireStaff, async (req: Request, res: R
     await addAuditLog('UPDATE_LOST_REPORT_STATUS', 'LostReports', id, staffId, `Cập nhật trạng thái báo mất -> ${Status}`);
     return res.json(await loadLostReport(id));
   } catch (error) {
-    return res.status(500).json({ message: 'Không thể cập nhật trạng thái báo mất.', error: (error as Error).message });
+    return sendError(res, error, 'Không thể cập nhật trạng thái báo mất.');
   }
 });
 
