@@ -10,6 +10,7 @@ import claimRoutes from './routes/claimRoutes';
 import adminRoutes from './routes/adminRoutes';
 import classifiedRoutes from './routes/classifiedRoutes';
 import messageRoutes from './routes/messageRoutes';
+import notificationRoutes from './routes/notificationRoutes';
 import dbRoutes from './routes/dbRoutes';
 
 const app: Application = express();
@@ -27,6 +28,7 @@ app.use('/api', claimRoutes);
 app.use('/api', adminRoutes);
 app.use('/api', classifiedRoutes);
 app.use('/api', messageRoutes);
+app.use('/api', notificationRoutes);
 
 app.get('/api', (req: Request, res: Response) => {
   res.json({
