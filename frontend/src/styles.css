@@ -504,6 +504,10 @@ body {
   white-space: nowrap;
 }
 
+.inline-detail-view .modal-header .card-badge {
+  position: static;
+}
+
 .card-badge {
   position: absolute;
   top: 12px;
@@ -686,6 +690,17 @@ body {
 
 .data-table tr:hover {
   background: rgba(255, 255, 255, 0.02);
+}
+
+/* Bảng rộng hơn màn hình: cột nút thao tác luôn nằm trong tầm nhìn */
+@media (min-width: 801px) {
+  .sticky-actions th:last-child,
+  .sticky-actions td:last-child:not([colspan]) {
+    position: sticky;
+    right: 0;
+    background: #1e293b;
+    box-shadow: -8px 0 12px -8px rgba(0, 0, 0, 0.6);
+  }
 }
 
 /* Modal Overlay */
