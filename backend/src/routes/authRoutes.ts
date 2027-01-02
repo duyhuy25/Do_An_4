@@ -3,7 +3,7 @@ import { sql, config, addAuditLog } from '../config/db';
 import { User } from '../types';
 import { createAccessToken } from '../middleware/optionalAuth';
 import { hashPassword, verifyPassword } from '../utils/password';
-import { HttpError, createRouter, readText, sendError } from '../utils/http';
+import { HttpError, createRouter, readPhone, readText, sendError } from '../utils/http';
 
 const router = createRouter();
 
@@ -21,14 +21,13 @@ router.post('/auth/register', async (req: Request, res: Response) => {
   const FullName = readText(req.body.FullName, 'Họ tên', 100, true);
   const Email = readText(req.body.Email, 'Email', 100, true);
   const StudentCode = readText(req.body.StudentCode, 'Mã sinh viên', 20);
-  const Phone = readText(req.body.Phone, 'Số điện thoại', 15);
+  const Phone = readPhone(req.body.Phone, 'Số điện thoại');
   const ClassName = readText(req.body.ClassName, 'Lớp', 100);
   const { Password } = req.body;
   if (typeof Password !== 'string' || Password.length < MIN_PASSWORD_LENGTH) {
     throw new HttpError(400, `Mật khẩu phải có ít nhất ${MIN_PASSWORD_LENGTH} ký tự.`);
   }
   if (!EMAIL_PATTERN.test(Email)) throw new HttpError(400, 'Email không hợp lệ.');
-  if (Phone && !/^\+?[0-9 .-]{8,15}$/.test(Phone)) throw new HttpError(400, 'Số điện thoại không hợp lệ.');
 
   try {
     const pool = await sql.connect(config);
