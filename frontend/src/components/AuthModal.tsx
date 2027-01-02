@@ -86,11 +86,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onLoginSuccess })
 
   const fillQuickDemo = (role: 'student' | 'admin') => {
     if (role === 'student') {
-      setEmail('sinhvien1@student.edu.vn');
+      setEmail('an.nv@student.edu.vn');
       setPassword('123456');
     } else {
-      setEmail('admin@school.edu.vn');
-      setPassword('admin123');
+      setEmail('admin@edu.vn');
+      setPassword('123456');
     }
   };
 
@@ -171,7 +171,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onLoginSuccess })
                 <input
                   type="email"
                   className="form-control"
-                  placeholder="sinhvien1@student.edu.vn"
+                  placeholder="an.nv@student.edu.vn"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   required
