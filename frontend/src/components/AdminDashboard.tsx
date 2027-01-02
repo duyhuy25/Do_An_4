@@ -78,7 +78,7 @@ const LOST_STATUS_LABELS: Record<string, string> = {
 const STATUS_WORDS: Record<string, string> = {
   PENDING: 'Chờ duyệt', APPROVED: 'Đã duyệt', REJECTED: 'Từ chối', PROCESSING: 'Đang xử lý', RESOLVED: 'Đã xử lý',
   VERIFYING: 'Đang xác minh', RECEIVED: 'Đã tiếp nhận', STORED: 'Lưu kho', FOUND: 'Đã tìm thấy', RETURNED: 'Đã trao trả',
-  IN_PROGRESS: 'Đang thực hiện', SOLD: 'Đã bán', EXPIRED: 'Hết hạn', CANCELLED: 'Đã hủy', CLOSED: 'Đã đóng'
+  IN_PROGRESS: 'Đang thực hiện', SOLD: 'Đã hoàn thành', EXPIRED: 'Hết hạn', CANCELLED: 'Đã hủy', CLOSED: 'Đã đóng'
 };
 const translateStatusCodes = (text?: string | null) =>
   (text || '').replace(/\b[A-Z][A-Z_]+\b/g, (word) => STATUS_WORDS[word] || word);
@@ -368,7 +368,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="data-table-container">
-            <table className="data-table">
+            <table className="data-table sticky-actions">
               <thead>
                 <tr>
                   <th>Mã Báo Nhặt</th>
@@ -493,7 +493,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                  st === 'PENDING' ? 'Chờ duyệt' :
                  st === 'APPROVED' ? 'Đã duyệt' :
                  st === 'IN_PROGRESS' ? 'Đang giao dịch' :
-                 st === 'SOLD' ? 'Đã bán' :
+                 st === 'SOLD' ? 'Đã hoàn thành' :
                  st === 'EXPIRED' ? 'Hết hạn' : 'Đã từ chối'}
                 {st === 'PENDING' && pendingClassifiedCount > 0 && (
                   <span className="badge-count badge-amber" style={{ marginLeft: 3 }}>
@@ -505,7 +505,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="data-table-container">
-            <table className="data-table">
+            <table className="data-table sticky-actions">
               <thead>
                 <tr>
                   <th>Mã Tin</th>
@@ -579,7 +579,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             {post.Status === 'APPROVED' ? 'Đã duyệt' :
                              post.Status === 'PENDING' ? 'Chờ duyệt' :
                              post.Status === 'IN_PROGRESS' ? 'Đang giao dịch' :
-                             post.Status === 'SOLD' ? 'Đã bán' :
+                             post.Status === 'SOLD' ? 'Đã hoàn thành' :
                              post.Status === 'EXPIRED' ? 'Hết hạn' :
                              post.Status === 'CLOSED' ? 'Đã đóng' :
                              post.Status === 'REJECTED' ? 'Đã từ chối' : post.Status}
@@ -735,7 +735,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
 
           <div className="data-table-container">
-            <table className="data-table">
+            <table className="data-table sticky-actions">
               <thead>
                 <tr>
                   <th>Mã Đơn</th>
