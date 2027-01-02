@@ -10,6 +10,6 @@ npm install
 npm run dev
 ```
 
-The dev server runs on `http://localhost:5173` by default and expects the backend at `http://localhost:3000`.
+The dev server runs on `http://localhost:5173` by default and expects the backend on port 3000 of the same machine. To open it on a phone on the same Wi-Fi, use the `Network` address that `npm run dev` prints.
 
 You can edit the app in `src/App.tsx` and styles in `src/styles.css`.
