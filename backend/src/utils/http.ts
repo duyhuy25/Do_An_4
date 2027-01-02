@@ -72,6 +72,12 @@ export function readText(value: unknown, label: string, max: number, required = 
   return text;
 }
 
+export function readPhone(value: unknown, label: string): string {
+  const phone = readText(value, label, 15);
+  if (phone && !/^\+?[0-9 .-]{8,15}$/.test(phone)) throw new HttpError(400, `${label} không hợp lệ.`);
+  return phone;
+}
+
 export function readId(value: unknown, label: string): number | null {
   if (value === undefined || value === null || value === '') return null;
   const id = Number(value);
