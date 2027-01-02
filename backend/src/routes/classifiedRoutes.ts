@@ -3,7 +3,7 @@ import { sql, config, addAuditLog, withTransaction } from '../config/db';
 import { uploadImages, removeUploadedFiles, removeStoredImages } from '../middleware/uploadImages';
 import { optionalAuth, requireAuth, requireStaff, isStaffRole } from '../middleware/optionalAuth';
 import { notifyUser } from '../services/notifications';
-import { HttpError, assertActive, createRouter, readFutureDate, readId, readMoney, readRequiredId, readText, sendError } from '../utils/http';
+import { HttpError, assertActive, createRouter, readFutureDate, readId, readMoney, readPhone, readRequiredId, readText, sendError } from '../utils/http';
 
 const POST_TYPES = ['SELL', 'BUY', 'RENT', 'ROOMMATE', 'DELIVERY', 'SERVICES', 'HELP', 'FREE_GIVEAWAY'];
 // Trạng thái mới => các trạng thái được phép chuyển từ đó.
@@ -41,6 +41,17 @@ async function loadPost(postId: number) {
 const canViewPost = (post: { UserID: number; Status: string; AssignedToUserID?: number | null }, viewer?: { userId: number; roleId: number }) =>
   !HIDDEN_STATUSES.includes(post.Status) || isStaffRole(viewer?.roleId)
   || (!!viewer && (post.UserID === viewer.userId || post.AssignedToUserID === viewer.userId));
+
+// Khách chưa đăng nhập không thấy cách liên hệ. SĐT người nhận chỉ dành cho hai bên giao dịch và nhân viên.
+function hidePrivateContact(post: any, viewer?: { userId: number; roleId: number }) {
+  if (!viewer) {
+    post.UserPhone = null;
+    post.ContactPhone = null;
+    post.ContactZalo = null;
+  }
+  const isParty = !!viewer && (post.UserID === viewer.userId || post.AssignedToUserID === viewer.userId);
+  if (!isParty && !isStaffRole(viewer?.roleId)) post.AssignedUserPhone = null;
+}
 
 const router = createRouter();
 
@@ -206,6 +217,7 @@ router.get('/classified-posts', optionalAuth, async (req: Request, res: Response
     query += ` ORDER BY cp.CreatedAt DESC`;
 
     const result = await request.query(query);
+    for (const post of result.recordset) hidePrivateContact(post, req.authUser);
     return res.json(result.recordset);
   } catch (error) {
     return sendError(res, error, 'Không thể tải tin rao vặt.');
@@ -221,7 +233,7 @@ router.get('/classified-posts/:id', optionalAuth, async (req: Request, res: Resp
 
     // Lấy thông tin bài đăng
     const postRes = await pool.request().input('PostID', sql.Int, Number(id)).query(`
-      SELECT cp.PostID, cp.UserID, u.FullName AS UserName, u.Email AS UserEmail, u.Phone AS UserPhone, u.StudentCode, u.ClassName,
+      SELECT cp.PostID, cp.UserID, u.FullName AS UserName, u.Phone AS UserPhone, u.StudentCode, u.ClassName,
              cp.ClassifiedCategoryID, cc.CategoryName,
              cp.LocationID, l.LocationName, l.Building, l.Floor,
              cp.Title, cp.Description, cp.Price, cp.PostType,
@@ -247,6 +259,8 @@ router.get('/classified-posts/:id', optionalAuth, async (req: Request, res: Resp
     if (!canViewPost(post, req.authUser)) {
       return res.status(404).json({ message: 'Không tìm thấy bài đăng rao vặt.' });
     }
+
+    hidePrivateContact(post, req.authUser);
 
     // Tăng lượt xem (không tính lượt xem của chính người đăng)
     if (post.UserID !== req.authUser?.userId) {
@@ -293,7 +307,7 @@ router.post('/classified-posts', requireAuth, uploadImages.array('images', 10), 
   const title = readText(req.body.Title, 'Tiêu đề', 200, true);
   const description = readText(req.body.Description, 'Mô tả', 5000);
   const price = readMoney(req.body.Price, 'Giá tiền');
-  const contactPhone = readText(req.body.ContactPhone, 'Số điện thoại liên hệ', 15);
+  const contactPhone = readPhone(req.body.ContactPhone, 'Số điện thoại liên hệ');
   const contactZalo = readText(req.body.ContactZalo, 'Zalo liên hệ', 50);
   const postExpiryDate = readFutureDate(req.body.PostExpiryDate, 'Hạn hiển thị bài');
   const deliveryDeadline = readFutureDate(req.body.DeliveryDeadline, 'Hạn hoàn thành');
@@ -411,22 +425,27 @@ router.put('/classified-posts/:id/status', requireAuth, async (req: Request, res
     if (post.UserID !== viewer.userId) {
       const outcome = Status === 'APPROVED' ? ['Bài đăng đã được duyệt', 'đã được duyệt và đang hiển thị công khai.']
         : Status === 'REJECTED' ? ['Bài đăng bị từ chối', 'không được duyệt. Bạn có thể tạo bài mới với thông tin phù hợp hơn.']
-          : ['Bài đăng đã được đóng', 'đã được ban quản trị đóng lại.'];
+          : Status === 'SOLD' ? ['Bài đăng đã hoàn thành', 'đã được ban quản trị đánh dấu hoàn thành.']
+            : ['Bài đăng đã được đóng', 'đã được ban quản trị đóng lại.'];
       await notifyUser({
         userId: post.UserID,
         title: outcome[0],
         message: `Bài "${post.Title}" ${outcome[1]}`,
-        type: `CLASSIFIED_${isReview ? Status : 'CLOSED'}`,
+        type: `CLASSIFIED_${isReview ? Status : Status === 'SOLD' ? 'COMPLETED' : 'CLOSED'}`,
         relatedId: id
       });
     }
     await addAuditLog('UPDATE_CLASSIFIED_STATUS', 'ClassifiedPosts', id, viewer.userId, `Cập nhật trạng thái rao vặt: ${Status}`);
     if (['SOLD', 'CLOSED'].includes(Status) && post.Status === 'IN_PROGRESS' && post.AssignedToUserID && post.AssignedToUserID !== viewer.userId) {
+      // Nhân viên đóng bài là gỡ đơn, không phải hoàn thành.
+      const takenDown = Status === 'CLOSED' && post.UserID !== viewer.userId;
       await notifyUser({
         userId: post.AssignedToUserID,
-        title: 'Đơn bạn nhận đã hoàn thành',
-        message: `Đơn "${post.Title}" đã được đánh dấu hoàn thành.`,
-        type: 'CLASSIFIED_COMPLETED',
+        title: takenDown ? 'Đơn bạn nhận đã bị đóng' : 'Đơn bạn nhận đã hoàn thành',
+        message: takenDown
+          ? `Đơn "${post.Title}" đã bị ban quản trị đóng lại. Bạn không cần thực hiện nữa.`
+          : `Đơn "${post.Title}" đã được đánh dấu hoàn thành.`,
+        type: takenDown ? 'CLASSIFIED_CLOSED' : 'CLASSIFIED_COMPLETED',
         relatedId: id
       });
     }
