@@ -1,6 +1,7 @@
 import { User } from './types';
 
-export const SERVER_BASE = 'http://localhost:3000';
+// Backend chạy cùng máy với trang web, nên điện thoại mở bằng IP của máy tính cũng gọi đúng chỗ.
+export const SERVER_BASE = `http://${window.location.hostname}:3000`;
 export const API_BASE = `${SERVER_BASE}/api`;
 
 // Ảnh upload lưu dạng "/uploads/..." còn ảnh mẫu là URL đầy đủ: chỉ ghép SERVER_BASE cho loại đầu.
