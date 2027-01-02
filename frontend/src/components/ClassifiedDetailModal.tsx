@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { getPostTypeMeta } from '../classifiedMeta';
+import { getPostStatusLabel, getPostTypeMeta } from '../classifiedMeta';
 import { resolveImageUrl } from '../api';
 import {
   X,
@@ -118,7 +118,7 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
   const handleCompleteTransaction = async () => {
     try {
       setActionLoading(true);
-      await onUpdateStatus(post.PostID, post.PostType === 'SELL' ? 'SOLD' : 'CLOSED');
+      await onUpdateStatus(post.PostID, 'SOLD');
     } catch (err) {
       console.error(err);
     } finally {
@@ -169,11 +169,7 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
               <span>{postTypeLabel.label}</span>
             </span>
             <span className={`card-badge badge-status-${post.Status.toLowerCase()}`}>
-              {post.Status === 'APPROVED' ? 'Đang hiển thị' :
-               post.Status === 'PENDING' ? 'Chờ duyệt' :
-               post.Status === 'IN_PROGRESS' ? 'Đang thực hiện' :
-               post.Status === 'SOLD' ? 'Đã hoàn thành' :
-               post.Status === 'EXPIRED' ? 'Hết hạn' : post.Status}
+              {getPostStatusLabel(post)}
             </span>
             <span style={{ color: '#64748b', fontSize: '0.8rem' }}>
               Mã tin: #CP-{post.PostID}
@@ -337,6 +333,11 @@ export const ClassifiedDetailModal: React.FC<ClassifiedDetailModalProps> = ({
 
               {/* Nút liên hệ */}
               <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.75rem', flexWrap: 'wrap' }}>
+                {!currentUser && (
+                  <button className="btn btn-secondary btn-sm" onClick={onOpenAuth}>
+                    Đăng nhập để xem liên hệ
+                  </button>
+                )}
                 {currentUser && !isAuthor && (
                   <button className="btn btn-emerald btn-sm" onClick={() => onOpenChat(post.UserID, post.UserName || 'Người đăng')}>
                     <MessageSquare size={14} /> Nhắn tin
