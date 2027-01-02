@@ -19,5 +19,13 @@ export const POST_TYPE_META: Record<ClassifiedPostType, PostTypeMeta> = {
   FREE_GIVEAWAY: { label: 'Tặng miễn phí', icon: '🎁', color: '#34d399', bg: 'rgba(52, 211, 153, 0.15)' }
 };
 
+const POST_STATUS_LABELS: Record<string, string> = {
+  PENDING: 'Chờ duyệt', APPROVED: 'Đang mở', IN_PROGRESS: 'Đang thực hiện', SOLD: 'Đã hoàn thành', EXPIRED: 'Hết hạn', REJECTED: 'Bị từ chối'
+};
+
+// CLOSED: người đăng ẩn bài, hoặc đơn đã có người nhận rồi bị đóng.
+export const getPostStatusLabel = (post: { Status: string; AssignedToUserID?: number | null }): string =>
+  post.Status === 'CLOSED' ? (post.AssignedToUserID ? 'Đã kết thúc' : 'Đã ẩn') : POST_STATUS_LABELS[post.Status] || post.Status;
+
 export const getPostTypeMeta = (type: string): PostTypeMeta =>
   POST_TYPE_META[type as ClassifiedPostType] || { label: type, icon: '📌', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.15)' };
