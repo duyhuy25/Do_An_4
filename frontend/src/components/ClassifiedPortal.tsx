@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { POST_TYPE_META } from '../classifiedMeta';
+import React, { useEffect, useRef, useState } from 'react';
+import { POST_TYPE_META, getPostStatusLabel } from '../classifiedMeta';
 import { apiFetch, resolveImageUrl } from '../api';
 import {
   Search,
@@ -96,6 +96,18 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
       .catch(() => alert('Không kết nối được tới máy chủ. Vui lòng thử lại.'));
   }, [postToOpen]);
 
+  // Chi tiết luôn mở từ đầu trang; quay lại thì về đúng chỗ đang xem trong danh sách.
+  const listScroll = useRef(0);
+  const openPostId = selectedDetailPost?.PostID;
+  useEffect(() => {
+    window.scrollTo({ top: openPostId ? 0 : listScroll.current, behavior: 'instant' });
+  }, [openPostId]);
+
+  // Vừa đăng nhập khi đang xem chi tiết: tải lại để thấy thông tin liên hệ.
+  useEffect(() => {
+    if (currentUser && selectedDetailPost) handleOpenDetail(selectedDetailPost);
+  }, [currentUser?.UserID]);
+
   const requireAuthAction = (action: () => void) => {
     if (!currentUser) {
       onOpenAuth();
@@ -148,6 +160,7 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
 
   // Open detail with fresh reference
   const handleOpenDetail = (post: ClassifiedPost) => {
+    if (!selectedDetailPost) listScroll.current = window.scrollY;
     setSelectedDetailPost(post);
     // Danh sách không kèm bình luận và đủ ảnh nên tải thêm chi tiết.
     apiFetch(`/classified-posts/${post.PostID}`)
@@ -417,13 +430,7 @@ export const ClassifiedPortal: React.FC<ClassifiedPortalProps> = ({
 
                   <div style={{ position: 'absolute', top: '10px', right: '10px' }}>
                     <span className={`card-badge badge-status-${post.Status.toLowerCase()}`}>
-                      {post.Status === 'APPROVED' ? 'Đang mở' :
-                       post.Status === 'PENDING' ? 'Chờ duyệt' :
-                       post.Status === 'IN_PROGRESS' ? 'Đang thực hiện' :
-                       post.Status === 'SOLD' ? 'Đã hoàn thành' :
-                       post.Status === 'EXPIRED' ? 'Hết hạn' :
-                       post.Status === 'REJECTED' ? 'Bị từ chối' :
-                       post.AssignedToUserID ? 'Đã hoàn thành' : 'Đã ẩn'}
+                      {getPostStatusLabel(post)}
                     </span>
                   </div>
 
